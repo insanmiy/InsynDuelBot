@@ -1,5 +1,6 @@
 package dev.insanmiy.practiceplugin.bot;
 
+import dev.insanmiy.practiceplugin.config.Arena;
 import java.util.*;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -47,6 +48,9 @@ public final class TacticalPathfinder {
   private static final int[][] DIAGONALS = {
     {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
   };
+  private static final double DIAGONAL_COST = Math.sqrt(2);
+  private static final int MAX_DRY_DROP = 4;
+  private static final int MAX_WATER_DROP = 12;
 
   private static final class Node implements Comparable<Node> {
     final int x, y, z;
@@ -69,7 +73,8 @@ public final class TacticalPathfinder {
 
     @Override
     public int compareTo(Node o) {
-      return Double.compare(this.fScore, o.fScore);
+      int order = Double.compare(fScore, o.fScore);
+      return order != 0 ? order : Double.compare(hScore, o.hScore);
     }
   }
 
@@ -81,6 +86,11 @@ public final class TacticalPathfinder {
   }
 
   public static Path findPath(World world, Location start, Location destination, int maxNodes) {
+    return findPath(world, start, destination, maxNodes, null);
+  }
+
+  public static Path findPath(
+      World world, Location start, Location destination, int maxNodes, Arena arena) {
     if (world == null || start == null || destination == null) return null;
     if (!world.equals(start.getWorld()) || !world.equals(destination.getWorld()) || maxNodes <= 0) return null;
 
@@ -93,7 +103,7 @@ public final class TacticalPathfinder {
     int dz = destination.getBlockZ();
 
     // Already at goal
-    if (sx == dx && sy == dy && sz == dz) {
+    if (sx == dx && sy == dy && sz == dz && withinArena(arena, world, dx, dy, dz)) {
       return new Path(List.of(new Waypoint(dx, dy, dz, ActionType.WALK)), true);
     }
 
@@ -110,13 +120,12 @@ public final class TacticalPathfinder {
 
     while (!openSet.isEmpty() && expansions < maxNodes) {
       Node current = openSet.poll();
-      expansions++;
-
       long currentKey = pack(current.x, current.y, current.z);
       Double recordedG = gScores.get(currentKey);
       if (recordedG != null && current.gScore > recordedG + 0.0001) {
         continue;
       }
+      expansions++;
 
       if (Math.abs(current.y - dy) < Math.abs(bestNode.y - dy)
           || (Math.abs(current.y - dy) == Math.abs(bestNode.y - dy)
@@ -124,26 +133,21 @@ public final class TacticalPathfinder {
         bestNode = current;
       }
 
-      // Check if goal reached (or adjacent with line of sight)
       if (current.x == dx && current.y == dy && current.z == dz) {
         return buildPath(world, current, true);
       }
 
       // Expand cardinal directions
       for (int[] dir : CARDINALS) {
-        expandDirection(world, current, dir[0], dir[1], false, dx, dy, dz, openSet, gScores);
+        expandDirection(world, arena, current, dir[0], dir[1], false, dx, dy, dz, openSet, gScores);
       }
 
-      // Expand diagonal directions: require both orthogonal neighbors to be passable at feet and head
       for (int[] dir : DIAGONALS) {
-        Block c1Feet = TacticalMovement.getBlock(world, current.x + dir[0], current.y, current.z);
-        Block c1Head = TacticalMovement.getBlock(world, current.x + dir[0], current.y + 1, current.z);
-        Block c2Feet = TacticalMovement.getBlock(world, current.x, current.y, current.z + dir[1]);
-        Block c2Head = TacticalMovement.getBlock(world, current.x, current.y + 1, current.z + dir[1]);
-        if (!isPassable(c1Feet) || !isPassable(c1Head) || !isPassable(c2Feet) || !isPassable(c2Head)) {
+        if (!standable(world, current.x + dir[0], current.y, current.z)
+            || !standable(world, current.x, current.y, current.z + dir[1])) {
           continue;
         }
-        expandDirection(world, current, dir[0], dir[1], true, dx, dy, dz, openSet, gScores);
+        expandDirection(world, arena, current, dir[0], dir[1], true, dx, dy, dz, openSet, gScores);
       }
     }
 
@@ -157,6 +161,7 @@ public final class TacticalPathfinder {
 
   private static void expandDirection(
       World world,
+      Arena arena,
       Node current,
       int dx,
       int dz,
@@ -170,14 +175,16 @@ public final class TacticalPathfinder {
     int nx = current.x + dx;
     int nz = current.z + dz;
     int cy = current.y;
+    if (!withinArena(arena, world, nx, cy + 1, nz)) return;
 
     // 1. Same level walk (cy)
     Block nextFeet = TacticalMovement.getBlock(world, nx, cy, nz);
     Block nextHead = TacticalMovement.getBlock(world, nx, cy + 1, nz);
     Block nextFloor = TacticalMovement.getBlock(world, nx, cy - 1, nz);
-    if (isPassable(nextFeet) && isPassable(nextHead) && isFloor(nextFloor)) {
+    if (isPassable(nextFeet) && isPassable(nextHead) && isFloor(nextFloor)
+        && withinArena(arena, world, nx, cy, nz)) {
       boolean inWater = TacticalMovement.water(nextFeet) || TacticalMovement.water(nextFloor);
-      double cost = current.gScore + (isDiagonal ? 1.414 : 1.0) + (inWater ? 2.0 : 0.0);
+      double cost = current.gScore + (isDiagonal ? DIAGONAL_COST : 1.0) + (inWater ? 2.0 : 0.0);
       tryAddNode(
           current,
           nx,
@@ -191,59 +198,69 @@ public final class TacticalPathfinder {
           openSet,
           gScores);
     }
+    if (isDiagonal) return;
 
     // 2. Step up 1 block (cy + 1) onto solid ground or upward through water
-    Block stepFloor = TacticalMovement.getBlock(world, nx, cy, nz);
-    if ((isSolid(stepFloor) && TacticalMovement.getCollisionMaxY(stepFloor) <= 1.0
-            || TacticalMovement.water(stepFloor))
-        && isPassable(TacticalMovement.getBlock(world, nx, cy + 1, nz))
+    if (isFloor(nextFeet)
+        && isPassable(nextHead)
         && isPassable(TacticalMovement.getBlock(world, nx, cy + 2, nz))
         && isPassable(TacticalMovement.getBlock(world, current.x, cy + 2, current.z))) {
-      boolean intoWater = TacticalMovement.water(TacticalMovement.getBlock(world, nx, cy + 1, nz));
-      double cost = current.gScore + (isDiagonal ? 1.75 : 1.35) + (intoWater ? 1.5 : 0.0);
+      boolean intoWater = TacticalMovement.water(nextHead);
+      double cost = current.gScore + 1.35 + (intoWater ? 1.5 : 0.0);
       tryAddNode(current, nx, cy + 1, nz, ActionType.JUMP_UP, cost, targetX, targetY, targetZ, openSet, gScores);
     }
 
-    // Search For A Landing Within Twelve Blocks
-    if (isPassable(TacticalMovement.getBlock(world, nx, cy, nz))
-        && isPassable(TacticalMovement.getBlock(world, nx, cy + 1, nz))) {
-      for (int drop = 1; drop <= 12; drop++) {
+    // Deep drops need water. Short dry drops remain available with a landing cost.
+    if (isPassable(nextFeet) && isPassable(nextHead) && !isFloor(nextFloor)) {
+      Block dropSpace = nextFloor;
+      for (int drop = 1; drop <= MAX_WATER_DROP; drop++) {
         int dropY = cy - drop;
-        Block dropBlock = TacticalMovement.getBlock(world, nx, dropY, nz);
-        if (!isPassable(dropBlock)) break;
+        if (!withinArena(arena, world, nx, dropY, nz) || !isPassable(dropSpace)) break;
         Block landingFloor = TacticalMovement.getBlock(world, nx, dropY - 1, nz);
         if (TacticalMovement.water(landingFloor)) {
-          double cost = current.gScore + (isDiagonal ? 1.414 : 1.0) + 2.5;
+          double cost = current.gScore + 3.5;
           tryAddNode(current, nx, dropY, nz, ActionType.SWIM, cost, targetX, targetY, targetZ, openSet, gScores);
           break;
         }
         if (isFloor(landingFloor)) {
-          double cost = current.gScore + (isDiagonal ? 1.414 : 1.0) + (drop * 0.25);
-          tryAddNode(current, nx, dropY, nz, ActionType.DROP, cost, targetX, targetY, targetZ, openSet, gScores);
-          break; // Stop at first landing
+          if (drop <= MAX_DRY_DROP) {
+            double cost = current.gScore + 1.0 + drop * .35 + (drop > 3 ? 5.0 : 0.0);
+            tryAddNode(current, nx, dropY, nz, ActionType.DROP, cost, targetX, targetY, targetZ, openSet, gScores);
+          }
+          break;
         }
+        dropSpace = landingFloor;
       }
     }
 
-    // 4. Parkour jump across 1-block gap (only on cardinals)
-    if (!isDiagonal) {
-      Block gapAir = TacticalMovement.getBlock(world, nx, cy - 1, nz);
-      if (!isFloor(gapAir)
-          && isPassable(TacticalMovement.getBlock(world, current.x, cy + 2, current.z))
-          && isPassable(TacticalMovement.getBlock(world, nx, cy, nz))
-          && isPassable(TacticalMovement.getBlock(world, nx, cy + 1, nz))
-          && isPassable(TacticalMovement.getBlock(world, nx, cy + 2, nz))) {
-        int landingX = current.x + dx * 2;
-        int landingZ = current.z + dz * 2;
-        if (isFloor(TacticalMovement.getBlock(world, landingX, cy - 1, landingZ))
-            && isPassable(TacticalMovement.getBlock(world, landingX, cy, landingZ))
-            && isPassable(TacticalMovement.getBlock(world, landingX, cy + 1, landingZ))
-            && isPassable(TacticalMovement.getBlock(world, landingX, cy + 2, landingZ))) {
-          double cost = current.gScore + 2.2;
-          tryAddNode(current, landingX, cy, landingZ, ActionType.PARKOUR, cost, targetX, targetY, targetZ, openSet, gScores);
-        }
+    // Jump across a one-block gap with clear takeoff, flight, and landing space.
+    if (isPassable(nextFloor) && !TacticalMovement.water(nextFloor)
+        && isPassable(nextFeet) && isPassable(nextHead)
+        && isPassable(TacticalMovement.getBlock(world, current.x, cy + 2, current.z))
+        && isPassable(TacticalMovement.getBlock(world, nx, cy + 2, nz))) {
+      int landingX = nx + dx;
+      int landingZ = nz + dz;
+      if (withinArena(arena, world, landingX, cy, landingZ)
+          && standable(world, landingX, cy, landingZ)
+          && isPassable(TacticalMovement.getBlock(world, landingX, cy + 2, landingZ))) {
+        double cost = current.gScore + 2.2;
+        tryAddNode(current, landingX, cy, landingZ, ActionType.PARKOUR, cost, targetX, targetY, targetZ, openSet, gScores);
       }
     }
+  }
+
+  private static boolean withinArena(Arena arena, World world, int x, int y, int z) {
+    return arena == null || arena.contains(world, x + .5, y, z + .5);
+  }
+
+  private static boolean standable(World world, int x, int y, int z) {
+    return isPassable(TacticalMovement.getBlock(world, x, y, z))
+        && isPassable(TacticalMovement.getBlock(world, x, y + 1, z))
+        && isFloor(TacticalMovement.getBlock(world, x, y - 1, z));
+  }
+
+  public static boolean canLandAt(World world, Waypoint point) {
+    return standable(world, point.x(), point.y(), point.z());
   }
 
   private static void tryAddNode(
@@ -272,9 +289,9 @@ public final class TacticalPathfinder {
     int dx = Math.abs(tx - x);
     int dz = Math.abs(tz - z);
     // Octile distance for 8-direction movement
-    double hDist = (dx + dz) + (1.414 - 2.0) * Math.min(dx, dz);
+    double hDist = (dx + dz) + (DIAGONAL_COST - 2.0) * Math.min(dx, dz);
     double dy = ty - y;
-    double verticalMultiplier = dy > 0 ? 1.35 : 0.85;
+    double verticalMultiplier = dy > 0 ? .35 : .20;
     return hDist + Math.abs(dy) * verticalMultiplier;
   }
 
@@ -283,7 +300,8 @@ public final class TacticalPathfinder {
     Material type = block.getType();
     if (TacticalMovement.hazardous(type)) return false;
     if (TacticalMovement.water(block)) return true;
-    return TacticalMovement.getCollisionMaxY(block) > 0.0;
+    double height = TacticalMovement.getCollisionMaxY(block);
+    return height > 0.0 && height <= 1.0;
   }
 
   public static boolean isSolid(Block block) {
@@ -364,7 +382,7 @@ public final class TacticalPathfinder {
           Location toLoc = to.toLocation(world);
           Vector dir = toLoc.toVector().subtract(fromLoc.toVector());
           double dist = dir.length();
-          if (dist > 0.1 && TacticalMovement.clearPath(fromLoc, dir.normalize(), dist)) {
+          if (dist > 0.1 && TacticalMovement.clearWalkingPath(fromLoc, dir, dist)) {
             furthest = test;
             break;
           }

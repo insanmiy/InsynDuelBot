@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.ChatColor;
@@ -212,15 +213,30 @@ public final class Messages {
     if (sender == null) return;
     if (config.isList(key)) {
       for (Component line : getComponentList(sender, key, placeholders)) {
-        sender.sendMessage(line);
+        sendChat(sender, line);
       }
       return;
     }
     String raw = config.getString(key);
     if (raw == null) return;
-    Component comp = formatComponent(sender, raw, placeholders);
-    if (!comp.equals(Component.empty())) {
-      sender.sendMessage(comp);
+    sendChat(sender, formatComponent(sender, raw, placeholders));
+  }
+
+  static void sendChat(CommandSender sender, String message) {
+    sendChat(sender, toComponent(message));
+  }
+
+  static void sendChat(CommandSender sender, Component message) {
+    if (!message.equals(Component.empty())) {
+      sender.sendMessage(sender instanceof org.bukkit.entity.Player
+          ? message.colorIfAbsent(NamedTextColor.WHITE) : message);
+    }
+  }
+
+  static void sendChatError(CommandSender sender, String message) {
+    Component component = toComponent(message);
+    if (!component.equals(Component.empty())) {
+      sendChat(sender, component.colorIfAbsent(NamedTextColor.RED));
     }
   }
 

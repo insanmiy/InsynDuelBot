@@ -64,6 +64,8 @@ public final class PracticePlaceholderExpansion extends PlaceholderExpansion {
       case "match_losses" -> String.valueOf(plugin.progress().roundsLost(offlinePlayer.getUniqueId(), PracticeMode.MATCH));
       case "duel_wins" -> String.valueOf(plugin.progress().roundsWon(offlinePlayer.getUniqueId(), PracticeMode.DUEL));
       case "duel_losses" -> String.valueOf(plugin.progress().roundsLost(offlinePlayer.getUniqueId(), PracticeMode.DUEL));
+      case "sparring_wins" -> String.valueOf(plugin.progress().roundsWon(offlinePlayer.getUniqueId(), PracticeMode.SPARRING));
+      case "sparring_losses" -> String.valueOf(plugin.progress().roundsLost(offlinePlayer.getUniqueId(), PracticeMode.SPARRING));
       case "endless_wins" -> String.valueOf(plugin.progress().roundsWon(offlinePlayer.getUniqueId(), PracticeMode.ENDLESS));
       case "endless_losses" -> String.valueOf(plugin.progress().roundsLost(offlinePlayer.getUniqueId(), PracticeMode.ENDLESS));
       case "2v1_wins" -> String.valueOf(plugin.progress().roundsWon(offlinePlayer.getUniqueId(), PracticeMode.V2_1));

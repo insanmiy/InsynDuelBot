@@ -24,6 +24,7 @@ session:
 
   # Default practice match mode:
   # - endless: Continuous fight where the bot respawns upon defeat
+  # - sparring: Continuous 1v1 focused on spacing, sprint resets and jump resets
   # - match:   Best-of series with rounds and score tracking
   # - duel:    Single 1v1 round to the death
   # - 2v1:     Best-of series against 2 bots

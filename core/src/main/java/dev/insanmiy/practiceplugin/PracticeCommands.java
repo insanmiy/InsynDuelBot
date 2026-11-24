@@ -121,7 +121,7 @@ final class PracticeCommands implements TabExecutor {
           checkPerm(sender, "practice.stats");
           Player p = plugin.player(sender);
           for (PracticeMode mode : PracticeMode.values())
-            sender.sendMessage(Messages.color(plugin.progress().summary(p.getUniqueId(), mode)));
+            Messages.sendChat(sender, plugin.progress().summary(p.getUniqueId(), mode));
           if (session != null && session.owner.equals(p))
             plugin.messages().send(
                 sender,
@@ -217,7 +217,7 @@ final class PracticeCommands implements TabExecutor {
             Arena a = plugin.arena();
             plugin.messages().send(sender, "arena.ready", "%radius%", String.valueOf((int) a.radius()));
           } catch (IllegalArgumentException e) {
-            sender.sendMessage(Messages.color(e.getMessage()));
+            Messages.sendChat(sender, e.getMessage());
           }
         }
         case "reload" -> {
@@ -330,7 +330,7 @@ final class PracticeCommands implements TabExecutor {
     } catch (NumberFormatException e) {
       plugin.messages().send(sender, "general.number-format-error", "%error%", e.getMessage());
     } catch (IllegalArgumentException e) {
-      sender.sendMessage(Messages.color(e.getMessage().contains("\u00A7") || e.getMessage().contains("&") ? e.getMessage() : "&c" + e.getMessage()));
+      Messages.sendChatError(sender, e.getMessage());
     } catch (Exception | LinkageError e) {
       plugin.getLogger().log(java.util.logging.Level.SEVERE, Messages.text("text.practice-commands.practice-command-failed"), e);
       plugin.messages().send(sender, "general.internal-error");

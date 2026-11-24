@@ -321,7 +321,7 @@ public final class PracticePlugin extends JavaPlugin {
     } finally {
       sessions.remove(old.owner.getUniqueId(), old);
       if (message != null && !message.isEmpty())
-        cleanup().run(Messages.text("text.practice-plugin.could-not-send-session-result"), () -> old.owner.sendMessage(Messages.color(message)));
+        cleanup().run(Messages.text("text.practice-plugin.could-not-send-session-result"), () -> Messages.sendChat(old.owner, message));
     }
   }
 
@@ -393,7 +393,7 @@ public final class PracticePlugin extends JavaPlugin {
     try {
       start(p, choice);
     } catch (IllegalArgumentException e) {
-      p.sendMessage(Messages.color(e.getMessage().contains("\u00A7") || e.getMessage().contains("&") ? e.getMessage() : "&c" + e.getMessage()));
+      Messages.sendChatError(p, e.getMessage());
     } catch (Exception | LinkageError e) {
       getLogger().log(java.util.logging.Level.SEVERE, Messages.text("text.practice-plugin.practice-start-failed"), e);
       messages.send(p, "session.session-internal-error");
@@ -455,7 +455,7 @@ public final class PracticePlugin extends JavaPlugin {
         "session.starting",
         "%kit%", kit.name(),
         "%difficulty%", difficulty.prettyDisplayName(),
-        "%mode%", choice.mode().id(),
+        "%mode%", choice.mode().displayName(),
         "%summary%", kit.summary());
   }
 

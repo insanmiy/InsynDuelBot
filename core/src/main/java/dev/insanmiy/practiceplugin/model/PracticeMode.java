@@ -7,6 +7,7 @@ import java.util.Locale;
 public enum PracticeMode {
   MATCH("match", "text.practice-mode.best-of-series", 1),
   DUEL("duel", "text.practice-mode.single-1v1-duel", 1),
+  SPARRING("sparring", "text.practice-mode.pressure-and-counterplay", 1),
   ENDLESS("endless", "text.practice-mode.endless-sparring", 1),
   V2_1("2v1", "text.practice-mode.2v1-outnumbered-series", 2),
   V3_1("3v1", "text.practice-mode.3v1-outnumbered-series", 3);
@@ -29,6 +30,10 @@ public enum PracticeMode {
     return Messages.text(description);
   }
 
+  public String displayName() {
+    return Messages.displayName(id);
+  }
+
   public int botCount() {
     return botCount;
   }
@@ -47,6 +52,7 @@ public enum PracticeMode {
         return mode;
       }
     }
+    if (normalized.equals("theobaldthebot")) return SPARRING;
     if (normalized.equals("2-1") || normalized.equals("2_1") || normalized.equals("2vs1")) {
       return V2_1;
     }

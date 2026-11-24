@@ -16,13 +16,39 @@ import org.bukkit.inventory.*;
 import org.jetbrains.annotations.NotNull;
 
 final class PracticeMenu implements Listener {
+  private static final int MODE_SLOT = 11;
+  private static final int KIT_SLOT = 13;
+  private static final int DIFFICULTY_SLOT = 15;
+  private static final int PREVIEW_SLOT = 19;
+  private static final int SETTINGS_SLOT = 21;
+  private static final int EDITOR_SLOT = 23;
+  private static final int STATS_SLOT = 25;
+  private static final int PREVIOUS_PAGE_SLOT = 38;
+  private static final int NEXT_PAGE_SLOT = 42;
+  private static final int FOOTER_LEFT = 2;
+  private static final int FOOTER_CENTER = 4;
+  private static final int FOOTER_RIGHT = 6;
+  private static final int[] MODE_CARD_SLOTS = {11, 13, 15, 20, 22, 24};
+
   private enum Screen {
     HOME,
     KITS,
     PREVIEW,
     DIFFICULTIES,
     MODES,
-    STATS
+    STATS;
+
+    int size() {
+      return switch (this) {
+        case HOME -> 45;
+        case MODES, STATS -> 36;
+        case KITS, PREVIEW, DIFFICULTIES -> 54;
+      };
+    }
+
+    boolean paginated() {
+      return this == KITS || this == DIFFICULTIES;
+    }
   }
 
   private final PracticePlugin plugin;
@@ -39,31 +65,35 @@ final class PracticeMenu implements Listener {
   private static final class View implements AnimatedMenu {
     final UUID owner;
     Selection choice;
-    Screen screen;
+    final Screen screen;
+    final String previewKit;
     int page;
     List<String> entries;
     final Inventory inventory;
+    boolean clickPending;
 
     View(
         Player player,
         Selection choice,
         Screen screen,
         int page,
-        List<String> entries) {
+        List<String> entries,
+        String previewKit) {
       this.owner = player.getUniqueId();
       this.choice = choice;
       this.screen = screen;
       this.page = page;
       this.entries = entries;
-      String title = titleFor(screen, choice);
-      this.inventory = TextUI.inventory(this, 54, text(title, NamedTextColor.DARK_AQUA));
+      this.previewKit = previewKit;
+      String title = titleFor(screen, previewKit == null ? choice.kit() : previewKit);
+      this.inventory = TextUI.inventory(this, screen.size(), text(title, NamedTextColor.DARK_GRAY));
     }
 
-    static String titleFor(Screen screen, Selection choice) {
+    static String titleFor(Screen screen, String kit) {
       return switch (screen) {
         case HOME -> Messages.text("text.practice-menu.practice-setup");
         case KITS -> Messages.text("text.practice-menu.practice-choose-your-kit");
-        case PREVIEW -> Messages.text("text.practice-menu.preview") + pretty(choice.kit());
+        case PREVIEW -> Messages.text("text.practice-menu.preview") + pretty(kit);
         case DIFFICULTIES -> Messages.text("text.practice-menu.practice-select-difficulty");
         case MODES -> Messages.text("text.practice-menu.practice-select-mode");
         case STATS -> Messages.text("text.practice-menu.practice-your-statistics");
@@ -76,18 +106,19 @@ final class PracticeMenu implements Listener {
     }
 
     public int[] decorativeSlots() {
+      int footer = inventory.getSize() - 9;
       if (screen == Screen.PREVIEW) {
-        return new int[] {46, 47, 48, 50, 51, 52};
+        return new int[] {footer, footer + 8};
       }
-      return new int[] {
-        0, 1, 2, 3, 5, 6, 7, 8,
-        9, 17, 18, 26, 27, 35,
-        46, 47, 48, 50, 51, 52
-      };
+      return new int[] {0, 8, footer, footer + 8};
     }
 
     public int pulseSlot() {
       return -1;
+    }
+
+    int actionRow() {
+      return inventory.getSize() - (screen == Screen.HOME ? 18 : 9);
     }
   }
 
@@ -101,6 +132,11 @@ final class PracticeMenu implements Listener {
 
   private void show(
       Player player, Selection selection, Screen screen, int requestedPage) {
+    show(player, selection, screen, requestedPage, null);
+  }
+
+  private void show(
+      Player player, Selection selection, Screen screen, int requestedPage, String previewKit) {
     if (plugin.kits().isEmpty() || plugin.difficulties().isEmpty()) {
       throw new IllegalArgumentException(Messages.text("text.practice-menu.no-valid-kits-or-difficulties-check"));
     }
@@ -116,14 +152,13 @@ final class PracticeMenu implements Listener {
             selection.bestOf());
     drafts.put(player.getUniqueId(), choice);
     Set<String> starred = favorites(player);
-    List<String> entries =
-        screen == Screen.DIFFICULTIES
-            ? List.copyOf(plugin.difficulties().keySet())
-            : screen == Screen.MODES
-                ? Arrays.stream(PracticeMode.values()).map(PracticeMode::id).toList()
-                : screen == Screen.STATS
-                    ? Arrays.stream(PracticeMode.values()).map(PracticeMode::id).toList()
-                    : List.copyOf(plugin.kits().keySet());
+    List<String> entries = switch (screen) {
+      case DIFFICULTIES -> List.copyOf(plugin.difficulties().keySet());
+      case MODES, STATS -> Arrays.stream(PracticeMode.values()).map(PracticeMode::id).toList();
+      case KITS, PREVIEW -> plugin.kits().keySet().stream()
+          .sorted(Comparator.comparing(name -> !starred.contains(name))).toList();
+      case HOME -> List.of();
+    };
     int page = MenuPaging.clamp(requestedPage, entries.size());
 
     boolean canReuse = false;
@@ -131,6 +166,7 @@ final class PracticeMenu implements Listener {
     if (player.getOpenInventory().getTopInventory().getHolder() instanceof View currentView) {
       if (currentView.owner.equals(player.getUniqueId())
           && currentView.screen == screen
+          && Objects.equals(currentView.previewKit, previewKit)
           && (screen != Screen.PREVIEW || currentView.choice.kit().equals(choice.kit()))) {
         canReuse = true;
         currentView.choice = choice;
@@ -140,78 +176,55 @@ final class PracticeMenu implements Listener {
       }
     }
     if (!canReuse) {
-      view = new View(player, choice, screen, page, entries);
+      view = new View(player, choice, screen, page, entries, previewKit);
     }
     Inventory inventory = view.inventory;
     inventory.clear();
 
-    ItemStack divider = icon(Material.GRAY_STAINED_GLASS_PANE, " ", NamedTextColor.DARK_GRAY, false);
-    ItemStack background = icon(Material.BLACK_STAINED_GLASS_PANE, " ", NamedTextColor.DARK_GRAY, false);
-    for (int slot = 0; slot < inventory.getSize(); slot++) {
-      boolean border = slot < 9 || slot >= 45 || slot % 9 == 0 || slot % 9 == 8;
-      inventory.setItem(slot, border || slot >= 36 ? divider : background);
-    }
-    ItemStack accent = icon(Material.CYAN_STAINED_GLASS_PANE, " ", NamedTextColor.DARK_AQUA, false);
-    inventory.setItem(0, accent);
-    inventory.setItem(8, accent);
+    paintFrame(inventory, view.decorativeSlots(), screen != Screen.PREVIEW);
 
-    Kit selected = plugin.kits().get(choice.kit());
+    Kit selected = plugin.kits().get(previewKit == null ? choice.kit() : previewKit);
 
     boolean canKitEditor = player.hasPermission("practice.kits.editor")
         || player.hasPermission("practice.admin")
         || player.hasPermission("practice.*");
     if (screen == Screen.HOME) {
       inventory.setItem(
-          29,
+          EDITOR_SLOT,
           icon(
               canKitEditor ? Material.KNOWLEDGE_BOOK : Material.BARRIER,
               Messages.text("text.practice-menu.custom-kit-editor"),
-              canKitEditor ? NamedTextColor.GOLD : NamedTextColor.RED,
+              canKitEditor ? NamedTextColor.WHITE : NamedTextColor.RED,
               false,
               canKitEditor ? Messages.text("text.practice-menu.click-to-create-and-edit-custom") : Messages.text("text.practice-menu.locked-missing-practice-kits-editor")));
     }
-    inventory.setItem(
-        4,
-        icon(
-            Material.NETHER_STAR,
-            screen == Screen.HOME ? Messages.text("text.practice-menu.ready-to-practice") : pretty(screen.name()),
-            NamedTextColor.GOLD,
-            false,
-            screen == Screen.HOME ? Messages.text("text.practice-menu.use-the-current-setup-or-change")
-                : screen == Screen.STATS ? Messages.text("text.practice-menu.your-results-for-each-practice-mode")
-                : Messages.text("text.practice-menu.click-a-choice-to-return-to"),
-            Messages.text("text.practice-menu.your-selection-is-kept-while-navigating")));
-
     if (screen == Screen.HOME) {
       Difficulty difficulty = plugin.difficulties().get(choice.difficulty());
-      inventory.setItem(11, icon(selected.icon() == null || selected.icon().isAir()
-              ? Material.IRON_SWORD : selected.icon(),
-          Messages.text("text.practice-menu.kit") + pretty(choice.kit()), NamedTextColor.AQUA, false,
-          Messages.text("text.practice-menu.the-equipment-you-and-the-bot"), Messages.text("text.practice-menu.click-to-choose-a-kit")));
-      inventory.setItem(13, icon(difficulty.effectiveIcon(),
-          Messages.text("text.practice-menu.difficulty") + difficulty.prettyDisplayName(), NamedTextColor.GOLD, false,
-          Messages.text("text.practice-menu.choose-how-challenging-the-bot-is"), Messages.text("text.practice-menu.click-to-choose-a-difficulty")));
-      inventory.setItem(15, icon(Material.TARGET,
-          Messages.text("text.practice-menu.mode") + pretty(choice.mode().id()), NamedTextColor.AQUA, false,
+      inventory.setItem(MODE_SLOT, icon(modeIcon(choice.mode()),
+          Messages.text("text.practice-menu.mode") + choice.mode().displayName(), false,
           choice.mode().description(), Messages.text("text.practice-menu.click-to-choose-a-mode")));
-      inventory.setItem(22, icon(Material.CHEST, Messages.text("text.practice-menu.preview-your-kit"), NamedTextColor.AQUA,
-          false, Messages.text("text.practice-menu.see-equipment-before-starting"), Messages.text("text.practice-menu.click-to-preview")));
+      inventory.setItem(KIT_SLOT, icon(selected.icon() == null || selected.icon().isAir()
+              ? Material.IRON_SWORD : selected.icon(),
+          Messages.text("text.practice-menu.kit") + pretty(choice.kit()), false,
+          selected.description(), Messages.text("text.practice-menu.click-to-choose-a-kit")));
+      inventory.setItem(DIFFICULTY_SLOT, icon(difficulty.effectiveIcon(),
+          Messages.text("text.practice-menu.difficulty") + difficulty.prettyDisplayName(), false,
+          difficulty.description(), Messages.text("text.practice-menu.click-to-choose-a-difficulty")));
+      inventory.setItem(PREVIEW_SLOT, icon(Material.CHEST, Messages.text("text.practice-menu.preview-your-kit"),
+          false, Messages.text("text.practice-menu.click-to-preview")));
       boolean canSettings = player.hasPermission("practice.settings")
           || player.hasPermission("practice.admin") || player.hasPermission("practice.*");
-      inventory.setItem(31, icon(canSettings ? Material.REPEATER : Material.BARRIER,
-          Messages.text("text.practice-menu.optional-settings"), canSettings ? NamedTextColor.AQUA : NamedTextColor.RED, false,
+      inventory.setItem(SETTINGS_SLOT, icon(canSettings ? Material.REPEATER : Material.BARRIER,
+          Messages.text("text.practice-menu.optional-settings"), canSettings ? NamedTextColor.WHITE : NamedTextColor.RED, false,
           Messages.text("text.practice-menu.match-options-and-bot-abilities"),
           canSettings ? Messages.text("text.practice-menu.click-to-open") : Messages.text("text.practice-menu.locked-missing-practice-settings")));
       boolean canStats = player.hasPermission("practice.stats")
           || player.hasPermission("practice.admin") || player.hasPermission("practice.*");
-      inventory.setItem(33, icon(canStats ? Material.BOOK : Material.BARRIER,
-          Messages.text("text.practice-menu.your-progress"), canStats ? NamedTextColor.GOLD : NamedTextColor.RED, false,
+      inventory.setItem(STATS_SLOT, icon(canStats ? Material.BOOK : Material.BARRIER,
+          Messages.text("text.practice-menu.your-progress"), canStats ? NamedTextColor.WHITE : NamedTextColor.RED, false,
           canStats ? Messages.text("text.practice-menu.click-to-view-your-results") : Messages.text("text.practice-menu.locked-missing-practice-stats")));
     }
     else if (screen == Screen.PREVIEW) {
-      for (int slot = 0; slot < 41; slot++) {
-        inventory.setItem(slot, null);
-      }
       selected
           .previewItems()
           .forEach(
@@ -224,7 +237,7 @@ final class PracticeMenu implements Listener {
                         lore.add(
                             text(
                                 Messages.text("text.practice-menu.preview-only-identical-for-both-fighters"),
-                                NamedTextColor.DARK_AQUA));
+                                NamedTextColor.GRAY));
                         TextUI.lore(meta, lore);
                       });
                   inventory.setItem(slot, item);
@@ -235,7 +248,6 @@ final class PracticeMenu implements Listener {
           icon(
               Material.ARMOR_STAND,
               Messages.text("text.practice-menu.exact-inventory-layout"),
-              NamedTextColor.AQUA,
               false,
               Messages.text("text.practice-menu.slots-0-to-35-kit-inventory"),
               Messages.text("text.practice-menu.bottom-armor-and-offhand")));
@@ -244,11 +256,10 @@ final class PracticeMenu implements Listener {
           icon(
               Material.COOKED_BEEF,
               Messages.text("text.practice-menu.food-regeneration"),
-              NamedTextColor.GOLD,
               false,
               selected.regeneration() ? Messages.text("text.practice-menu.enabled-vanilla-saturation-healing") : Messages.text("text.practice-menu.disabled-for-this-kit")));
       inventory.setItem(
-          43, icon(Material.RED_DYE, selected.health() + Messages.text("text.practice-menu.hp-each"), NamedTextColor.RED, false));
+          43, icon(Material.RED_DYE, selected.health() + Messages.text("text.practice-menu.hp-each"), false));
     } else {
       int from = page * MenuPaging.PAGE_SIZE;
       for (int index = 0; index < MenuPaging.PAGE_SIZE && from + index < entries.size(); index++) {
@@ -261,7 +272,6 @@ final class PracticeMenu implements Listener {
               icon(
                   mat,
                   (starred.contains(name) ? "* " : "") + pretty(name),
-                  choice.kit().equals(name) ? NamedTextColor.GREEN : NamedTextColor.AQUA,
                   choice.kit().equals(name),
                   kit != null ? kit.description() : "",
                   "",
@@ -292,55 +302,38 @@ final class PracticeMenu implements Listener {
               icon(
                   mat,
                   dispName,
-                  choice.difficulty().equals(name) ? NamedTextColor.GREEN : NamedTextColor.GOLD,
                   choice.difficulty().equals(name),
                   lore.toArray(String[]::new));
         } else if (screen == Screen.MODES) {
           PracticeMode mode = PracticeMode.parse(name);
-          Material modeIcon =
-              switch (mode) {
-                case MATCH -> Material.GOLDEN_SWORD;
-                case DUEL -> Material.IRON_SWORD;
-                case ENDLESS -> Material.TARGET;
-                case V2_1 -> Material.DIAMOND_SWORD;
-                case V3_1 -> Material.NETHERITE_SWORD;
-              };
+          boolean selectedMode = choice.mode() == mode;
           card =
               icon(
-                  modeIcon,
-                  pretty(name),
-                  NamedTextColor.AQUA,
-                  choice.mode() == mode,
+                  modeIcon(mode),
+                  mode.displayName(),
+                  selectedMode,
                   mode.description(),
-                  mode == PracticeMode.MATCH
-                      ? Messages.text("text.practice-menu.best-of") + choice.bestOf() + Messages.text("text.practice-menu.first-to") + (choice.bestOf() / 2 + 1) + Messages.text("text.practice-menu.wins")
-                      : mode == PracticeMode.DUEL
-                          ? Messages.text("text.practice-menu.single-1v1-duel-to-knockout")
-                          : mode == PracticeMode.V2_1
-                              ? Messages.text("text.practice-menu.best-of") + choice.bestOf() + Messages.text("text.practice-menu.2-bots-vs-1-player")
-                              : mode == PracticeMode.V3_1
-                                  ? Messages.text("text.practice-menu.best-of") + choice.bestOf() + Messages.text("text.practice-menu.3-bots-vs-1-player")
-                                  : Messages.text("text.practice-menu.continuous-rounds-with-score-tracking"),
-                  Messages.text("text.practice-menu.click-to-select"));
+                  modeDetails(mode, choice.bestOf()),
+                  selectedMode ? Messages.text("text.practice-menu.selected") : Messages.text("text.practice-menu.click-to-select"));
         } else {
+          PracticeMode mode = PracticeMode.parse(name);
           card =
               icon(
-                  Material.BOOK,
-                  pretty(name),
-                  NamedTextColor.GOLD,
+                  modeIcon(mode),
+                  mode.displayName(),
                   false,
                   plugin
                       .progress()
-                      .summary(player.getUniqueId(), PracticeMode.parse(name))
+                      .summary(player.getUniqueId(), mode)
                       .split(" \\| "));
         }
-        inventory.setItem(MenuPaging.slot(index), card);
+        inventory.setItem(entrySlot(screen, index), card);
       }
     }
 
-    if (screen != Screen.PREVIEW && screen != Screen.HOME) {
+    if (screen.paginated()) {
       if (page > 0) {
-        inventory.setItem(36, icon(Material.ARROW, Messages.text("text.practice-menu.previous-page"), NamedTextColor.AQUA, false));
+        inventory.setItem(PREVIOUS_PAGE_SLOT, icon(Material.ARROW, Messages.text("text.practice-menu.previous-page"), false));
       }
       int totalPages = Math.max(1, MenuPaging.pages(entries.size()));
       inventory.setItem(
@@ -348,38 +341,28 @@ final class PracticeMenu implements Listener {
           icon(
               Material.PAPER,
               Messages.text("text.practice-menu.page") + (page + 1) + Messages.text("text.practice-menu.of") + totalPages,
-              NamedTextColor.YELLOW,
               false,
               entries.size() + Messages.text("text.practice-menu.total-entries")));
       if (page + 1 < totalPages) {
-        inventory.setItem(44, icon(Material.ARROW, Messages.text("text.practice-menu.next-page"), NamedTextColor.AQUA, false));
+        inventory.setItem(NEXT_PAGE_SLOT, icon(Material.ARROW, Messages.text("text.practice-menu.next-page"), false));
       }
     }
 
-    Difficulty selectedDiff = plugin.difficulties().get(choice.difficulty());
-    String diffDisplayName = selectedDiff != null ? selectedDiff.prettyDisplayName() : pretty(choice.difficulty());
-
-    PracticeMode currentMode = choice.mode();
+    int footer = view.actionRow();
 
     if (screen != Screen.HOME) {
-      inventory.setItem(
-        45,
-        icon(
-            Material.ARROW,
-            Messages.text("text.practice-menu.back-to-practice-setup"),
-            NamedTextColor.AQUA,
-            false,
-            Messages.text("text.practice-menu.keep-your-choices-and-return")));
+      String backLabel = previewKit == null
+          ? "text.practice-menu.back-to-practice-setup" : "text.practice-menu.back-to-kit-list";
+      inventory.setItem(footer + FOOTER_LEFT, icon(Material.ARROW, Messages.text(backLabel), false));
     }
 
     if ((screen == Screen.HOME || screen == Screen.MODES)
-        && (currentMode == PracticeMode.MATCH || currentMode.isOutnumbered())) {
+        && hasSeriesLength(choice)) {
       inventory.setItem(
-          40,
+          footer + (screen == Screen.HOME ? FOOTER_LEFT : FOOTER_CENTER),
           icon(
               Material.COMPARATOR,
               Messages.text("text.practice-menu.match-length-best-of") + choice.bestOf(),
-              NamedTextColor.YELLOW,
               false,
               Messages.text("text.practice-menu.first-to-2") + (choice.bestOf() / 2 + 1) + Messages.text("text.practice-menu.round-wins"),
               "",
@@ -387,6 +370,20 @@ final class PracticeMenu implements Listener {
               Messages.text("text.practice-menu.right-click-reduce-by-2-rounds")));
     }
 
+    if (screen == Screen.HOME) {
+      inventory.setItem(footer + FOOTER_CENTER, startButton(player, choice));
+    } else if (previewKit != null) {
+      inventory.setItem(footer + FOOTER_CENTER, icon(Material.LIME_CONCRETE,
+          Messages.text("text.practice-menu.use-preview-kit"), true));
+    }
+    inventory.setItem(footer + FOOTER_RIGHT, icon(Material.BARRIER, Messages.text("text.practice-menu.close"), false));
+
+    if (!canReuse) {
+      player.openInventory(inventory);
+    }
+  }
+
+  private ItemStack startButton(Player player, Selection choice) {
     boolean canStart = player.hasPermission("practice.start")
         || player.hasPermission("practice.admin")
         || player.hasPermission("practice.*");
@@ -400,9 +397,9 @@ final class PracticeMenu implements Listener {
       startLore.add(Messages.text("text.practice-menu.practice-arena-setplayer-setbot"));
     } else {
       startLore.add(Messages.text("text.practice-menu.kit") + pretty(choice.kit()));
-      startLore.add(Messages.text("text.practice-menu.difficulty") + diffDisplayName);
-      startLore.add(Messages.text("text.practice-menu.mode") + pretty(currentMode.id()));
-      if (currentMode == PracticeMode.MATCH || currentMode.isOutnumbered()) {
+      startLore.add(Messages.text("text.practice-menu.difficulty") + plugin.difficulties().get(choice.difficulty()).prettyDisplayName());
+      startLore.add(Messages.text("text.practice-menu.mode") + choice.mode().displayName());
+      if (hasSeriesLength(choice)) {
         startLore.add(Messages.text("text.practice-menu.first-to-2") + (choice.bestOf() / 2 + 1) + Messages.text("text.practice-menu.round-wins"));
       }
       if (plugin.settings().hasBotOverrides(player.getUniqueId())) {
@@ -413,22 +410,74 @@ final class PracticeMenu implements Listener {
       startLore.add(Messages.text("text.practice-menu.click-to-launch-practice"));
     }
 
-    inventory.setItem(
-        49,
-        icon(
-            (!canStart || !arenaAvailable) ? Material.RED_CONCRETE : Material.LIME_CONCRETE,
-            !canStart ? Messages.text("text.practice-menu.start-practice-locked") : (arenaAvailable ? Messages.text("text.practice-menu.start-practice") : Messages.text("text.practice-menu.no-arena-configured")),
-            (!canStart || !arenaAvailable) ? NamedTextColor.RED : NamedTextColor.GREEN,
-            canStart && arenaAvailable,
-            startLore.toArray(String[]::new)));
+    boolean enabled = canStart && arenaAvailable;
+    String label = enabled ? "text.practice-menu.start-practice"
+        : canStart ? "text.practice-menu.no-arena-configured" : "text.practice-menu.start-practice-locked";
+    return icon(enabled ? Material.LIME_CONCRETE : Material.RED_CONCRETE, Messages.text(label),
+        enabled ? NamedTextColor.WHITE : NamedTextColor.RED, enabled, startLore.toArray(String[]::new));
+  }
 
-    inventory.setItem(53, icon(Material.BARRIER, Messages.text("text.practice-menu.close"), NamedTextColor.RED, false,
-        Messages.text("text.practice-menu.you-can-return-with-practice")));
+  private static boolean hasSeriesLength(Selection choice) {
+    return choice.mode() == PracticeMode.MATCH || choice.mode().isOutnumbered();
+  }
 
+  private static Material modeIcon(PracticeMode mode) {
+    return switch (mode) {
+      case MATCH -> Material.GOLDEN_SWORD;
+      case DUEL -> Material.IRON_SWORD;
+      case SPARRING -> Material.CROSSBOW;
+      case ENDLESS -> Material.CLOCK;
+      case V2_1 -> Material.DIAMOND_SWORD;
+      case V3_1 -> Material.NETHERITE_SWORD;
+    };
+  }
 
-    if (!canReuse) {
-      player.openInventory(inventory);
+  private static String modeDetails(PracticeMode mode, int bestOf) {
+    String series = Messages.text("text.practice-menu.best-of") + bestOf;
+    return switch (mode) {
+      case MATCH -> series + Messages.text("text.practice-menu.first-to")
+          + (bestOf / 2 + 1) + Messages.text("text.practice-menu.wins");
+      case DUEL -> Messages.text("text.practice-menu.single-1v1-duel-to-knockout");
+      case SPARRING -> Messages.text("text.practice-menu.sparring-reset-setting");
+      case ENDLESS -> Messages.text("text.practice-menu.continuous-rounds-with-score-tracking");
+      case V2_1 -> series + Messages.text("text.practice-menu.2-bots-vs-1-player");
+      case V3_1 -> series + Messages.text("text.practice-menu.3-bots-vs-1-player");
+    };
+  }
+
+  private static int entrySlot(Screen screen, int index) {
+    return screen == Screen.MODES || screen == Screen.STATS ? MODE_CARD_SLOTS[index] : MenuPaging.slot(index);
+  }
+
+  private static int entryIndex(Screen screen, int slot) {
+    if (screen == Screen.MODES || screen == Screen.STATS) {
+      for (int index = 0; index < MODE_CARD_SLOTS.length; index++) {
+        if (MODE_CARD_SLOTS[index] == slot) return index;
+      }
+      return -1;
     }
+    return MenuPaging.index(slot);
+  }
+
+  static void paintFrame(Inventory inventory, int[] accentSlots, boolean frameContent) {
+    ItemStack frame = pane(Material.GRAY_STAINED_GLASS_PANE);
+    int footer = inventory.getSize() - 9;
+    for (int slot = footer; slot < inventory.getSize(); slot++) inventory.setItem(slot, frame);
+    if (frameContent) {
+      for (int column = 0; column < 9; column++) inventory.setItem(column, frame);
+      for (int row = 9; row < footer; row += 9) {
+        inventory.setItem(row, frame);
+        inventory.setItem(row + 8, frame);
+      }
+    }
+    ItemStack accent = pane(Material.CYAN_STAINED_GLASS_PANE);
+    for (int slot : accentSlots) inventory.setItem(slot, accent);
+  }
+
+  private static ItemStack pane(Material material) {
+    ItemStack pane = new ItemStack(material);
+    ItemMetadata.edit(pane, meta -> meta.setHideTooltip(true));
+    return pane;
   }
 
   private static String pretty(String value) {
@@ -437,6 +486,11 @@ final class PracticeMenu implements Listener {
 
   private static Component text(String value, NamedTextColor color) {
     return Messages.component(value, color).decoration(TextDecoration.ITALIC, false);
+  }
+
+  private static ItemStack icon(
+      Material type, String name, boolean selected, String... lore) {
+    return icon(type, name, NamedTextColor.WHITE, selected, lore);
   }
 
   private static ItemStack icon(
@@ -483,39 +537,35 @@ final class PracticeMenu implements Listener {
       return;
     }
     int slot = event.getRawSlot();
-    if (slot < 0 || slot >= 54) {
+    if (slot < 0 || slot >= view.inventory.getSize()) {
       return;
     }
     boolean right = event.isRightClick(), shift = event.isShiftClick();
-    if (!event.isLeftClick() && !right) {
-      return;
-    }
+    ItemStack clicked = event.getCurrentItem();
+    if ((!event.isLeftClick() && !right) || view.clickPending || clicked == null
+        || (clicked.hasItemMeta() && clicked.getItemMeta().isHideTooltip())) return;
+    view.clickPending = true;
     Bukkit.getScheduler()
         .runTask(
             plugin,
             () -> {
-              if (!player.isOnline()
-                  || player.getOpenInventory().getTopInventory().getHolder() != view) {
-                return;
-              }
-              if (!player.hasPermission("practice.use")
-                  && !player.hasPermission("practice.admin")
-                  && !player.hasPermission("practice.*")) {
-                player.closeInventory();
-                return;
-              }
-              if (!player.hasPermission("practice.menu")
-                  && !player.hasPermission("practice.admin")
-                  && !player.hasPermission("practice.*")) {
-                player.closeInventory();
-                return;
-              }
-              Selection choice = view.choice;
               try {
+                if (!player.isOnline()
+                    || player.getOpenInventory().getTopInventory().getHolder() != view) {
+                  return;
+                }
+                if (plugin.sessionFor(player) != null
+                    || (!(player.hasPermission("practice.use") && player.hasPermission("practice.menu"))
+                        && !player.hasPermission("practice.admin")
+                        && !player.hasPermission("practice.*"))) {
+                  player.closeInventory();
+                  return;
+                }
+                Selection choice = view.choice;
                 player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, .35f, 1.1f);
 
                 // Setup Actions
-                if (view.screen == Screen.HOME && slot == 29) {
+                if (view.screen == Screen.HOME && slot == EDITOR_SLOT) {
                   if (!player.hasPermission("practice.kits.editor")
                       && !player.hasPermission("practice.admin")
                       && !player.hasPermission("practice.*")) {
@@ -526,12 +576,12 @@ final class PracticeMenu implements Listener {
                 }
                 if (view.screen == Screen.HOME) {
                   switch (slot) {
-                    case 11 -> show(player, choice, Screen.KITS, 0);
-                    case 13 -> show(player, choice, Screen.DIFFICULTIES, 0);
-                    case 15 -> show(player, choice, Screen.MODES, 0);
-                    case 22 -> show(player, choice, Screen.PREVIEW, 0);
-                    case 31 -> plugin.openSettings(player);
-                    case 33 -> {
+                    case KIT_SLOT -> show(player, choice, Screen.KITS, 0);
+                    case DIFFICULTY_SLOT -> show(player, choice, Screen.DIFFICULTIES, 0);
+                    case MODE_SLOT -> show(player, choice, Screen.MODES, 0);
+                    case PREVIEW_SLOT -> show(player, choice, Screen.PREVIEW, 0);
+                    case SETTINGS_SLOT -> plugin.openSettings(player);
+                    case STATS_SLOT -> {
                       if (!player.hasPermission("practice.stats")
                           && !player.hasPermission("practice.admin")
                           && !player.hasPermission("practice.*")) {
@@ -541,18 +591,19 @@ final class PracticeMenu implements Listener {
                     }
                     default -> {}
                   }
-                  if (slot != 40 && slot != 49 && slot != 53) {
-                    return;
-                  }
                 }
 
                 // Middle area selections (kits, difficulties, modes)
-                int index = MenuPaging.index(slot);
+                int index = entryIndex(view.screen, slot);
                 if (view.screen != Screen.PREVIEW && view.screen != Screen.HOME
                     && index >= 0
                     && view.page * MenuPaging.PAGE_SIZE + index < view.entries.size()) {
                   String name = view.entries.get(view.page * MenuPaging.PAGE_SIZE + index);
                   if (view.screen == Screen.KITS) {
+                    if (!plugin.kits().containsKey(name)) {
+                      show(player, choice, Screen.KITS, view.page);
+                      return;
+                    }
                     if (shift) {
                       Set<String> starred = favorites(player);
                       if (!starred.remove(name)) {
@@ -569,11 +620,7 @@ final class PracticeMenu implements Listener {
                       }
                       show(player, choice, Screen.KITS, view.page);
                     } else if (right) {
-                      show(
-                          player,
-                          new Selection(name, choice.difficulty(), choice.mode(), choice.bestOf()),
-                          Screen.PREVIEW,
-                          view.page);
+                      show(player, choice, Screen.PREVIEW, view.page, name);
                     } else {
                       show(
                           player,
@@ -605,53 +652,55 @@ final class PracticeMenu implements Listener {
                   return;
                 }
 
-                // navigation and action bar
-                switch (slot) {
-                  case 36 -> {
-                    if (view.screen != Screen.PREVIEW && view.screen != Screen.HOME && view.page > 0) {
-                      show(player, choice, view.screen, view.page - 1);
-                    }
+                if (view.screen.paginated()) {
+                  if (slot == PREVIOUS_PAGE_SLOT && view.page > 0) {
+                    show(player, choice, view.screen, view.page - 1);
+                  } else if (slot == NEXT_PAGE_SLOT && view.page + 1 < MenuPaging.pages(view.entries.size())) {
+                    show(player, choice, view.screen, view.page + 1);
                   }
-                  case 44 -> {
-                    if (view.screen != Screen.PREVIEW && view.screen != Screen.HOME && view.page + 1 < MenuPaging.pages(view.entries.size())) {
-                      show(player, choice, view.screen, view.page + 1);
-                    }
-                  }
-                  case 45 -> show(player, choice, Screen.HOME, 0);
-                  case 40 -> {
-                    if ((view.screen != Screen.HOME && view.screen != Screen.MODES)
-                        || (choice.mode() != PracticeMode.MATCH && !choice.mode().isOutnumbered())) {
-                      return;
-                    }
-                    int nextBestOf = Math.clamp(choice.bestOf() + (right ? -2 : 2), 3, 99);
-                    show(
-                        player,
-                        new Selection(choice.kit(), choice.difficulty(), choice.mode(), nextBestOf),
-                        view.screen,
-                        view.page);
-                  }
-                  case 49 -> {
-                    if (!player.hasPermission("practice.start")
-                        && !player.hasPermission("practice.admin")
-                        && !player.hasPermission("practice.*")) {
-                      throw new IllegalArgumentException(Messages.text("text.practice-menu.missing-permission-practice-start"));
-                    }
-                    if (!plugin.hasConfiguredArena()) {
-                      return;
-                    }
-                    player.closeInventory();
-                    plugin.startFromMenu(player, choice);
-                  }
-                  case 53 -> player.closeInventory();
-                  default -> {}
                 }
+                clickFooter(player, view, slot - view.actionRow(), right);
               } catch (IllegalArgumentException e) {
-                player.sendMessage(Messages.color(e.getMessage().contains("\u00A7") || e.getMessage().contains("&") ? e.getMessage() : "&c" + e.getMessage()));
+                Messages.sendChatError(player, e.getMessage());
               } catch (IOException e) {
                 plugin.messages().send(player, "general.menu-favorites-save-error");
                 plugin.getLogger().warning(e.toString());
+              } finally {
+                view.clickPending = false;
               }
             });
+  }
+
+  private void clickFooter(Player player, View view, int column, boolean right) {
+    Selection choice = view.choice;
+    if (column == FOOTER_RIGHT) {
+      player.closeInventory();
+    } else if (column == FOOTER_LEFT && view.screen != Screen.HOME) {
+      show(player, choice, view.previewKit == null ? Screen.HOME : Screen.KITS, view.page);
+    } else if ((column == FOOTER_LEFT && view.screen == Screen.HOME)
+        || (column == FOOTER_CENTER && view.screen == Screen.MODES)) {
+      if (!hasSeriesLength(choice)) return;
+      int nextBestOf = Math.clamp(choice.bestOf() + (right ? -2 : 2), 3, 99);
+      show(player, new Selection(choice.kit(), choice.difficulty(), choice.mode(), nextBestOf),
+          view.screen, view.page);
+    } else if (column == FOOTER_CENTER && view.previewKit != null) {
+      if (plugin.kits().containsKey(view.previewKit)) {
+        show(player, new Selection(view.previewKit, choice.difficulty(), choice.mode(), choice.bestOf()),
+            Screen.HOME, 0);
+      } else {
+        show(player, choice, Screen.KITS, view.page);
+      }
+    } else if (column == FOOTER_CENTER && view.screen == Screen.HOME) {
+      if (!player.hasPermission("practice.start")
+          && !player.hasPermission("practice.admin")
+          && !player.hasPermission("practice.*")) {
+        throw new IllegalArgumentException(Messages.text("text.practice-menu.missing-permission-practice-start"));
+      }
+      if (plugin.hasConfiguredArena()) {
+        player.closeInventory();
+        plugin.startFromMenu(player, choice);
+      }
+    }
   }
 
   @EventHandler

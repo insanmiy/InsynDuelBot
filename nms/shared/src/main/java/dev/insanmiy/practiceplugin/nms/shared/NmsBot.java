@@ -10,8 +10,11 @@ import dev.insanmiy.practiceplugin.config.*;
 import dev.insanmiy.practiceplugin.config.Difficulty;
 import dev.insanmiy.practiceplugin.model.AttackGate;
 import dev.insanmiy.practiceplugin.model.AttackSequence;
+import dev.insanmiy.practiceplugin.model.BotOptions;
 import dev.insanmiy.practiceplugin.model.CriticalWindow;
 import dev.insanmiy.practiceplugin.model.MovementRecovery;
+import dev.insanmiy.practiceplugin.model.PracticeMode;
+import dev.insanmiy.practiceplugin.model.SparringMovement;
 import dev.insanmiy.practiceplugin.model.SwingClock;
 import io.netty.channel.embedded.EmbeddedChannel;
 import io.netty.channel.ChannelFutureListener;
@@ -43,8 +46,9 @@ public final class NmsBot implements BotPlatform {
   private final ServerPlayer handle;
   private final DummyConnection connection;
   private final UtilityBrain utility;
-  private dev.insanmiy.practiceplugin.model.BotOptions options =
-      dev.insanmiy.practiceplugin.model.BotOptions.defaults();
+  private BotOptions options = BotOptions.defaults();
+  private PracticeMode mode = PracticeMode.MATCH;
+  private boolean pendingMeleeHit;
   private final SwingClock swingClock = new SwingClock();
   private final CriticalWindow critical = new CriticalWindow();
   private final MovementRecovery movementRecovery = new MovementRecovery();
@@ -186,6 +190,7 @@ public final class NmsBot implements BotPlatform {
     handle.stopUsingItem();
     handle.setDeltaMovement(Vec3.ZERO);
     pendingVelocity = null;
+    pendingMeleeHit = false;
     handle.zza = 0;
     handle.xxa = 0;
     handle.setJumping(false);
@@ -232,6 +237,11 @@ public final class NmsBot implements BotPlatform {
   }
 
   @Override
+  public void onIncomingMeleeHit() {
+    pendingMeleeHit = true;
+  }
+
+  @Override
   public void onRepairImpact(boolean repaired) {
     utility.repairImpact(ticks, repaired);
   }
@@ -247,9 +257,9 @@ public final class NmsBot implements BotPlatform {
   }
 
   @Override
-  public void configure(
-      dev.insanmiy.practiceplugin.model.BotOptions options, boolean naturalRegeneration) {
+  public void configure(BotOptions options, boolean naturalRegeneration, PracticeMode mode) {
     this.options = options;
+    this.mode = mode;
     utility.options = options;
     utility.naturalRegeneration = naturalRegeneration;
   }
@@ -264,6 +274,10 @@ public final class NmsBot implements BotPlatform {
   private boolean canSprintJump() {
     var speed = player().getPotionEffect(org.bukkit.potion.PotionEffectType.SPEED);
     return speed == null || speed.getAmplifier() <= 0;
+  }
+
+  private boolean hasJumpClearance() {
+    return handle.level().noCollision(handle, handle.getBoundingBox().expandTowards(0, 1.3, 0));
   }
 
   private void boostOutOfWater() {
@@ -290,8 +304,16 @@ public final class NmsBot implements BotPlatform {
     // Apply knockback and optional sprint jump
     if (pendingVelocity != null) {
       handle.setDeltaMovement(pendingVelocity);
-      boolean aggressiveKnockbackResist = d.sprintResetChance() >= 0.85 || d.decisionTicks() <= 2;
-      if (aggressiveKnockbackResist
+      if (mode == PracticeMode.SPARRING) {
+        if (fighting && d.attacksEnabled() && !utility.busy(ticks) && handle.onGround()
+            && SparringMovement.jumpReset(
+                pendingMeleeHit, pendingVelocity.horizontalDistanceSqr(),
+                d.sprintResetChance(), random.nextDouble())
+            && !isBotInWater() && !handle.onClimbable() && hasJumpClearance()) {
+          handle.setSprinting(false);
+          handle.jumpFromGround();
+        }
+      } else if ((d.sprintResetChance() >= 0.85 || d.decisionTicks() <= 2)
           && handle.onGround()
           && pendingVelocity.horizontalDistanceSqr() > 0.02) {
         if (pendingVelocity.y <= 0.05 && canSprintJump()) handle.jumpFromGround();
@@ -300,6 +322,7 @@ public final class NmsBot implements BotPlatform {
       }
       pendingVelocity = null;
     }
+    pendingMeleeHit = false;
     // Pause when not fighting
     if (!fighting) {
       movementRecovery.reset();
@@ -334,8 +357,17 @@ public final class NmsBot implements BotPlatform {
       decide(target, history.getFirst(), d, arena);
       decided = true;
     }
-    if (!decided && !navigating && d.attacksEnabled() && !utility.busy(ticks) && !isBotInWater())
-      combatLook(target, history.getFirst(), d);
+    if (!decided && d.attacksEnabled() && !utility.busy(ticks)) {
+      if (navigating && currentPath != null) {
+        if (!followPath(target, history.getFirst(), d, player().getLocation(), isBotInWater())) {
+          handle.zza = 0;
+          handle.xxa = 0;
+          handle.setSprinting(false);
+        }
+      } else if (!navigating && !isBotInWater()) {
+        combatLook(target, history.getFirst(), d);
+      }
+    }
     avoidHazards();
     if (handle.horizontalCollision && handle.onGround() && handle.zza > 0) {
       handle.jumpFromGround();
@@ -379,6 +411,8 @@ public final class NmsBot implements BotPlatform {
     if (pendingTeleport != null) {
       int id = pendingTeleport;
       pendingTeleport = null;
+      currentPath = null;
+      lastPathTarget = null;
       handle.connection.handleAcceptTeleportPacket(new ServerboundAcceptTeleportationPacket(id));
     }
   }
@@ -391,6 +425,8 @@ public final class NmsBot implements BotPlatform {
     // Use utility items first
     navigating = false;
     if (utility.act(target, d, ticks)) {
+      currentPath = null;
+      lastPathTarget = null;
       movementRecovery.reset();
       recoveryDirection = null;
       previousDecisionTick = ticks;
@@ -462,6 +498,7 @@ public final class NmsBot implements BotPlatform {
 
     // Prioritize exiting water onto dry land only when not already in close combat range
     Location waterExit = (!closeCombat && inWater) ? TacticalMovement.findWaterExit(here, target.getLocation()) : null;
+    if (waterExit != null && !arena.contains(waterExit)) waterExit = null;
     if (inWater && waterExit != null && waterTicks < 80) {
       double wx = waterExit.getX() - here.getX();
       double wy = waterExit.getY() - here.getY();
@@ -496,12 +533,20 @@ public final class NmsBot implements BotPlatform {
       }
     }
 
+    boolean ready = false;
     if (closeCombat) {
       currentPath = null;
       waypointIndex = 0;
-      handle.zza = distance > 1.1 ? 1.0f : Math.clamp((float) (0.35f + d.sprintResetChance() * 0.45f), 0.25f, 0.9f);
+      double charge = handle.getAttackStrengthScale(0);
+      ready = AttackGate.ready(charge, switchedWeapon, selected >= 0, d.attackCharge())
+          && swingClock.ready(ticks, Attributes.getValue(player(), Attributes.ATTACK_SPEED, 4.0),
+              charge, d.attackCharge());
+      handle.zza = mode == PracticeMode.SPARRING
+          ? SparringMovement.forwardInput(horizontalDist, ready)
+          : distance > 1.1 ? 1.0f : Math.clamp((float) (0.35f + d.sprintResetChance() * 0.45f), 0.25f, 0.9f);
       handle.xxa = distance < 5 ? (float) d.strafeStrength() * strafe : 0;
       boolean canSprint = ticks >= resetSprintUntil
+          && handle.zza > 0
           && (distance > 1.0 || d.sprintResetChance() >= 0.7)
           && (!critical.tracking(ticks) || handle.onGround());
       handle.setSprinting(canSprint);
@@ -510,15 +555,16 @@ public final class NmsBot implements BotPlatform {
       Location navGoal = (inWater && waterExit != null) ? waterExit : target.getLocation();
       Vector pursuit = navGoal.toVector().subtract(here.toVector()).setY(0);
       double pursuitDistance = pursuit.length();
-      Location pursuitGround = new Location(here.getWorld(), here.getX(), navGoal.getY(), here.getZ());
-      // Chase The Player Directly Instead Of Jumping Past Short Walking Waypoints.
+      // Direct pursuit is a walking shortcut, so check it at the bot's actual elevation.
       if (!inWater
           && !handle.isInLava()
-          && Math.abs(navGoal.getY() - here.getY()) < 1.4
+          && Math.abs(navGoal.getY() - here.getY()) <= .6
           && pursuitDistance > 3.2
+          && arena.contains(navGoal)
           && player().hasLineOfSight(target)
-          && TacticalMovement.clearPath(pursuitGround, pursuit, pursuitDistance)) {
+          && TacticalMovement.clearWalkingPath(here, pursuit, Math.min(pursuitDistance, 8))) {
         currentPath = null;
+        lastPathTarget = null;
         waypointIndex = 0;
         float pursuitYaw = (float) Math.toDegrees(Math.atan2(-pursuit.getX(), pursuit.getZ()));
         BotLook.towards(handle, pursuitYaw, 0, 180f);
@@ -529,93 +575,25 @@ public final class NmsBot implements BotPlatform {
             && handle.isSprinting()
             && pursuitDistance > 4
             && !critical.tracking(ticks)
-            && canSprintJump()) {
+            && canSprintJump()
+            && hasJumpClearance()) {
           handle.jumpFromGround();
         }
         return;
       }
-      if ((currentPath == null && (lastPathTarget == null || ticks - lastPathTick >= 6))
-          || (currentPath != null && (handle.onGround() || inWater)
-              && (ticks - lastPathTick > 20
-                  || lastPathTarget == null
-                  || lastPathTarget.distanceSquared(navGoal) > 3.0
-                  || waypointIndex >= currentPath.size()))) {
+      boolean needsRoute = currentPath == null
+          || waypointIndex >= currentPath.size()
+          || lastPathTarget.distanceSquared(navGoal) > 3.0;
+      if (needsRoute && (handle.onGround() || inWater)
+          && (lastPathTarget == null || ticks - lastPathTick >= 8)) {
         lastPathTick = ticks;
         lastPathTarget = navGoal.clone();
-        currentPath = TacticalPathfinder.findPath(player().getWorld(), here, navGoal, 1200);
-        waypointIndex = currentPath != null && currentPath.size() > 1 ? 1 : 0;
+        currentPath = TacticalPathfinder.findPath(here.getWorld(), here, navGoal, 1200, arena);
+        waypointIndex = 1;
       }
 
-      if (currentPath != null && !currentPath.isEmpty() && waypointIndex < currentPath.size()) {
-        TacticalPathfinder.Waypoint wp = currentPath.get(waypointIndex);
-        double wx = wp.x() + 0.5 - here.getX();
-        double wy = wp.y() - here.getY();
-        double wz = wp.z() + 0.5 - here.getZ();
-        double wDistSq = wx * wx + wz * wz;
-
-        if (wDistSq < 0.25 && Math.abs(wy) < 0.6
-            && (wp.action() != TacticalPathfinder.ActionType.PARKOUR || handle.onGround() || inWater)) {
-          waypointIndex++;
-          if (waypointIndex < currentPath.size()) {
-            wp = currentPath.get(waypointIndex);
-            wx = wp.x() + 0.5 - here.getX();
-            wy = wp.y() - here.getY();
-            wz = wp.z() + 0.5 - here.getZ();
-            wDistSq = wx * wx + wz * wz;
-          }
-        }
-
-        // Cut corners if line of sight to next waypoint is clear
-        if (waypointIndex + 1 < currentPath.size()) {
-          TacticalPathfinder.Waypoint nextWp = currentPath.get(waypointIndex + 1);
-          Vector toNext = new Vector(nextWp.x() + 0.5 - here.getX(), 0, nextWp.z() + 0.5 - here.getZ());
-          double nextDist = toNext.length();
-          if (wp.action() == TacticalPathfinder.ActionType.WALK
-              && nextWp.action() == TacticalPathfinder.ActionType.WALK
-              && nextDist > 0.1 && Math.abs(nextWp.y() - here.getY()) < .1
-              && TacticalMovement.clearPath(here, toNext.clone().normalize(), nextDist)) {
-            waypointIndex++;
-            wp = nextWp;
-            wx = wp.x() + 0.5 - here.getX();
-            wy = wp.y() - here.getY();
-            wz = wp.z() + 0.5 - here.getZ();
-            wDistSq = wx * wx + wz * wz;
-          }
-        }
-
-        float wpYaw = (float) Math.toDegrees(Math.atan2(-wx, wz));
-        boolean seeTarget = !inWater && wp.action() == TacticalPathfinder.ActionType.WALK
-            && Math.abs(wy) < .1 && player().hasLineOfSight(target);
-        float aimYaw = (distance < 7.0 && seeTarget)
-            ? player().getEyeLocation().setDirection(perceived.location().clone().add(0, target.getHeight() * .65, 0).toVector().subtract(player().getEyeLocation().toVector())).getYaw()
-            : wpYaw;
-        float aimPitch = (float) (wy > 0.4 ? -25 : (wy < -0.4 ? 20 : (Math.sin(ticks * .075) * d.aimError())));
-        BotLook.towards(handle, aimYaw, aimPitch, 180f);
-
-        double curYawRad = Math.toRadians(handle.getYRot());
-        double sin = Math.sin(curYawRad), cos = Math.cos(curYawRad);
-        double hDist = Math.sqrt(wDistSq);
-        if (hDist > 0.05) {
-          double nx = wx / hDist;
-          double nz = wz / hDist;
-          handle.zza = (float) (-nx * sin + nz * cos);
-          handle.xxa = (float) (nx * cos + nz * sin);
-          handle.setSprinting(handle.zza > 0.2f);
-        } else {
-          handle.zza = 0.6f;
-          handle.xxa = 0;
-        }
-
-        if (((wp.action() == TacticalPathfinder.ActionType.JUMP_UP || wy > 0.35) && wDistSq <= 1.8
-                || (wp.action() == TacticalPathfinder.ActionType.PARKOUR && wDistSq <= 6.25)
-                || handle.horizontalCollision)
-            && (handle.onGround() || inWater)) {
-          boostOutOfWater();
-          handle.setSprinting(true);
-          handle.zza = 1.0f;
-        }
-      } else {
-        Vector approach = TacticalMovement.approachDirection(here, navGoal);
+      if (!followPath(target, perceived, d, here, inWater)) {
+        Vector approach = TacticalMovement.approachDirection(here, navGoal, arena);
         handle.zza = 0;
         handle.xxa = 0;
         handle.setSprinting(false);
@@ -645,14 +623,6 @@ public final class NmsBot implements BotPlatform {
       if (obstruction.getType() == Material.COBWEB) utility.clearWeb(obstruction, ticks);
       return;
     }
-    double charge = handle.getAttackStrengthScale(0);
-    boolean ready =
-        AttackGate.ready(charge, switchedWeapon, selected >= 0, d.attackCharge())
-            && swingClock.ready(
-                ticks,
-                Attributes.getValue(player(), Attributes.ATTACK_SPEED, 4.0),
-                charge,
-                d.attackCharge());
     boolean critEligible =
         options.criticals()
             && d.critChance() > 0.0
@@ -663,10 +633,7 @@ public final class NmsBot implements BotPlatform {
             && !handle.level().paperConfig().entities.behavior.disablePlayerCrits
             && !perceived.blocking();
     boolean inAttackRange = (hit != null || distance <= 3.2) && player().hasLineOfSight(target);
-    boolean canJump =
-        !handle.horizontalCollision
-            && handle.level()
-                .noCollision(handle, handle.getBoundingBox().expandTowards(0, 1.3, 0));
+    boolean canJump = !handle.horizontalCollision && hasJumpClearance();
     boolean chooseJump = inAttackRange && canJump && random.nextDouble() < d.critChance();
 
     boolean falling = !handle.onGround()
@@ -688,7 +655,7 @@ public final class NmsBot implements BotPlatform {
             chooseJump);
     if (criticalAction != CriticalWindow.Action.NONE) {
       handle.setSprinting(false);
-      handle.zza = 1.0f;
+      handle.zza = mode == PracticeMode.SPARRING ? Math.max(.2f, handle.zza) : 1.0f;
       handle.xxa *= .5f;
       if (criticalAction == CriticalWindow.Action.JUMP) {
         handle.jumpFromGround();
@@ -701,9 +668,10 @@ public final class NmsBot implements BotPlatform {
         target.getInventory().getItemInMainHand().getType().name().endsWith("_AXE");
     // Attack target and reset sprint
     if (ready && hit != null && player().hasLineOfSight(target)) {
-      handle.setSprinting(false);
+      if (mode != PracticeMode.SPARRING || !handle.onGround()) handle.setSprinting(false);
       swingClock.attempted(ticks);
       strike(player(), target);
+      handle.setSprinting(false);
       critical.attacked();
       if (random.nextDouble() < d.sprintResetChance()) {
         int sprintDelay = Math.max(1, (int) Math.round((1.0 - d.sprintResetChance()) * 5.0 + 1.0));
@@ -731,6 +699,57 @@ public final class NmsBot implements BotPlatform {
       handle.startUsingItem(InteractionHand.OFF_HAND);
       shieldUntil = ticks + d.shieldTicks();
     }
+  }
+
+  private boolean followPath(
+      Player target, Observation perceived, Difficulty d, Location here, boolean inWater) {
+    if (currentPath == null || waypointIndex >= currentPath.size()) return false;
+    var waypoint = currentPath.get(waypointIndex);
+    Vector offset = waypoint.toLocation(here.getWorld()).toVector().subtract(here.toVector());
+    double rise = offset.getY();
+    double distance = offset.setY(0).length();
+    boolean airborneJump = waypoint.action() == TacticalPathfinder.ActionType.PARKOUR
+        && !handle.onGround() && !inWater;
+    if (distance < .45 && Math.abs(rise) < .6 && !airborneJump) {
+      waypointIndex++;
+      if (waypointIndex >= currentPath.size()) return false;
+      waypoint = currentPath.get(waypointIndex);
+      offset = waypoint.toLocation(here.getWorld()).toVector().subtract(here.toVector());
+      rise = offset.getY();
+      distance = offset.setY(0).length();
+    }
+    if (!TacticalPathfinder.canLandAt(here.getWorld(), waypoint)) {
+      currentPath = null;
+      return false;
+    }
+    if (distance < .05) {
+      handle.zza = 0;
+      handle.xxa = 0;
+      handle.setSprinting(false);
+      return true;
+    }
+    boolean walking = waypoint.action() == TacticalPathfinder.ActionType.WALK;
+    float yaw = (float) Math.toDegrees(Math.atan2(-offset.getX(), offset.getZ()));
+    if (walking && !inWater && Math.abs(rise) < .1
+        && here.distanceSquared(perceived.location()) < 49 && player().hasLineOfSight(target)) {
+      combatLook(target, perceived, d);
+    } else {
+      BotLook.towards(handle, yaw, rise > .4 ? -25 : rise < -.4 ? 20 : 0, 180f);
+    }
+    double yawDelta = Math.toRadians(yaw - handle.getYRot());
+    float speed = walking ? (float) Math.clamp(distance * 1.5, .4, 1) : 1;
+    handle.zza = speed * (float) Math.cos(yawDelta);
+    handle.xxa = -speed * (float) Math.sin(yawDelta);
+    handle.setSprinting(handle.zza > .2f && ticks >= resetSprintUntil && ticks >= shieldUntil);
+
+    boolean stepUp = waypoint.action() == TacticalPathfinder.ActionType.JUMP_UP
+        && rise > .55 && distance <= 1.25;
+    boolean parkour = waypoint.action() == TacticalPathfinder.ActionType.PARKOUR && distance <= 2.15;
+    if ((stepUp || parkour) && (handle.onGround() || inWater) && hasJumpClearance()) {
+      if (parkour) handle.setSprinting(true);
+      boostOutOfWater();
+    }
+    return true;
   }
 
   // Critical strike while falling
@@ -789,7 +808,6 @@ public final class NmsBot implements BotPlatform {
       double distance = Math.min(.7, direction.length());
       if (distance < .05 || TacticalMovement.clearPath(player().getLocation(), direction, distance)) return;
       currentPath = null;
-      lastPathTarget = null;
     }
     double yaw = Math.toRadians(handle.getYRot());
     double sin = Math.sin(yaw), cos = Math.cos(yaw);

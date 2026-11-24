@@ -1,6 +1,6 @@
 package dev.insanmiy.practiceplugin.bot;
 
-import java.util.List;
+import dev.insanmiy.practiceplugin.config.Arena;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -31,10 +31,8 @@ public final class TacticalMovement {
   public static double getCollisionMaxY(Block block) {
     if (block == null || block.isPassable()) return 0.0;
     try {
-      List<BoundingBox> boxes = block.getCollisionShape().getBoundingBoxes().stream().toList();
-      if (boxes.isEmpty()) return 0.0;
       double max = 0.0;
-      for (BoundingBox bb : boxes) {
+      for (BoundingBox bb : block.getCollisionShape().getBoundingBoxes()) {
         if (bb.getMaxY() > max) max = bb.getMaxY();
       }
       return max;
@@ -44,6 +42,15 @@ public final class TacticalMovement {
   }
 
   public static boolean clearPath(Location from, Vector direction, double distance) {
+    return clearPath(from, direction, distance, false);
+  }
+
+  public static boolean clearWalkingPath(Location from, Vector direction, double distance) {
+    return clearPath(from, direction, distance, true);
+  }
+
+  private static boolean clearPath(
+      Location from, Vector direction, double distance, boolean walkingOnly) {
     World world = from.getWorld();
     if (world == null || distance <= 0 || !Double.isFinite(distance)) return false;
     double fromX = from.getX(), fromY = from.getY(), fromZ = from.getZ();
@@ -71,8 +78,9 @@ public final class TacticalMovement {
           lastBx = bx;
           lastBz = bz;
 
-          Double cornerY = evaluateStep(world, atX + x, currentY, atZ + z, fromY);
+          Double cornerY = evaluateStep(world, atX + x, currentY, atZ + z, fromY, walkingOnly);
           if (cornerY == null) return false;
+          if (walkingOnly && Math.abs(cornerY - fromY) > .6) return false;
           if (cornerY > maxSupportedY) {
             maxSupportedY = cornerY;
           }
@@ -84,12 +92,13 @@ public final class TacticalMovement {
   }
 
   private static Double evaluateStep(
-      World world, double edgeX, double currentY, double edgeZ, double fromY) {
+      World world, double edgeX, double currentY, double edgeZ, double fromY, boolean walkingOnly) {
     int blockX = Location.locToBlock(edgeX);
     int blockZ = Location.locToBlock(edgeZ);
 
     Block edgeBlock = getBlock(world, blockX, Location.locToBlock(currentY), blockZ);
     if (edgeBlock == null || hazardous(edgeBlock.getType())) return null;
+    if (walkingOnly && water(edgeBlock)) return null;
 
     double edgeMaxY = getCollisionMaxY(edgeBlock);
     // Fence/wall (height 1.5) cannot be jumped over
@@ -105,6 +114,7 @@ public final class TacticalMovement {
         }
         return null;
       } else {
+        if (walkingOnly) return null;
         // Needs 1-block jump
         Block stepFeet = getBlock(world, blockX, Location.locToBlock(currentY + 1.0), blockZ);
         Block stepHead = getBlock(world, blockX, Location.locToBlock(currentY + 2.0), blockZ);
@@ -135,13 +145,16 @@ public final class TacticalMovement {
     // Check immediate floor at current elevation
     Block floorBlock = getBlock(world, blockX, Location.locToBlock(currentY - 0.15), blockZ);
     if (floorBlock == null || hazardous(floorBlock.getType())) return null;
+    if (walkingOnly && water(floorBlock)) return null;
     double floorMaxY = getCollisionMaxY(floorBlock);
+    if (floorMaxY > 1) return null;
     boolean solidFloor = floorMaxY > 0.0;
     if (dev.insanmiy.practiceplugin.model.TraversalRules.supported(
         solidFloor, false, water(edgeBlock), water(floorBlock))) {
       return currentY;
     }
 
+    if (walkingOnly) return null;
     // Ledge drops (1 to 3 blocks down)
     for (int drop = 1; drop <= 3; drop++) {
       Block dropAir = getBlock(world, blockX, Location.locToBlock(currentY - drop + 0.85), blockZ);
@@ -150,6 +163,7 @@ public final class TacticalMovement {
       Block landing = getBlock(world, blockX, Location.locToBlock(currentY - drop - 0.15), blockZ);
       if (landing == null || hazardous(landing.getType())) return null;
       double landingMaxY = getCollisionMaxY(landing);
+      if (landingMaxY > 1) return null;
       boolean solidLanding = landingMaxY > 0.0;
       if (dev.insanmiy.practiceplugin.model.TraversalRules.supported(
           solidLanding, false, water(dropAir), water(landing))) {
@@ -167,6 +181,10 @@ public final class TacticalMovement {
   }
 
   public static Vector approachDirection(Location self, Location target) {
+    return approachDirection(self, target, null);
+  }
+
+  public static Vector approachDirection(Location self, Location target, Arena arena) {
     if (self.getWorld() == null || !self.getWorld().equals(target.getWorld())) return null;
     Vector toward = target.toVector().subtract(self.toVector()).setY(0);
     if (toward.lengthSquared() < .001) return null;
@@ -175,6 +193,7 @@ public final class TacticalMovement {
     double bestScore = -Double.MAX_VALUE;
     for (double angle : ANGLES) {
       Vector candidate = toward.clone().rotateAroundY(angle);
+      if (arena != null && !arena.contains(self.clone().add(candidate.clone().multiply(1.2)))) continue;
       if (!clearPath(self, candidate, 1.2)) continue;
       double score = candidate.dot(toward) + (clearPath(self, candidate, 2.4) ? .5 : 0);
       if (score > bestScore) {
@@ -186,7 +205,7 @@ public final class TacticalMovement {
   }
 
   public static Vector recoveryDirection(
-      Location self, Location target, dev.insanmiy.practiceplugin.config.Arena arena, int preferredSide) {
+      Location self, Location target, Arena arena, int preferredSide) {
     if (self.getWorld() == null || !self.getWorld().equals(target.getWorld())) return null;
     Vector toward = target.toVector().subtract(self.toVector()).setY(0);
     if (toward.lengthSquared() < .001) toward = self.getDirection().setY(0);

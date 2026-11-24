@@ -2,6 +2,7 @@ package dev.insanmiy.practiceplugin;
 
 import dev.insanmiy.practiceplugin.bot.*;
 import dev.insanmiy.practiceplugin.config.Kit;
+import dev.insanmiy.practiceplugin.model.PracticeMode;
 import java.util.*;
 import org.bukkit.*;
 import org.bukkit.entity.*;
@@ -53,7 +54,14 @@ final class PracticeProtection implements Listener {
     PracticeSession session = plugin.sessionFor(p);
     if (session == null || !session.fighting()) return;
     BotPlatform b = session.findBot(p);
-    if (b != null) b.onIncomingDamage(event.getFinalDamage());
+    if (b == null) return;
+    b.onIncomingDamage(event.getFinalDamage());
+    if (session.mode == PracticeMode.SPARRING
+        && event.getDamager().equals(session.owner)
+        && event.getCause() == EntityDamageEvent.DamageCause.ENTITY_ATTACK
+        && event.getFinalDamage() > 0) {
+      b.onIncomingMeleeHit();
+    }
   }
 
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)

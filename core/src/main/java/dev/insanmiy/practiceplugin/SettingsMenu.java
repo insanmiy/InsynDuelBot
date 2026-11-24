@@ -13,17 +13,23 @@ import org.bukkit.inventory.*;
 import org.jetbrains.annotations.NotNull;
 
 final class SettingsMenu implements Listener {
+  private static final int SIZE = 45;
+  private static final int BACK_SLOT = 38;
+  private static final int PRIMARY_SLOT = 40;
+  private static final int CLOSE_SLOT = 42;
   private final PracticePlugin plugin;
 
   private enum Page {
-    MATCH("text.settings-menu.match-settings"),
-    BOT("text.settings-menu.bot-abilities"),
-    ADVANCED("text.settings-menu.advanced-bot-tuning"),
-    PRESETS("text.settings-menu.bot-presets");
+    MATCH(1, "text.settings-menu.match-settings"),
+    BOT(3, "text.settings-menu.bot-abilities"),
+    ADVANCED(5, "text.settings-menu.advanced-bot-tuning"),
+    PRESETS(7, "text.settings-menu.bot-presets");
 
+    final int slot;
     final String title;
 
-    Page(String title) {
+    Page(int slot, String title) {
+      this.slot = slot;
       this.title = title;
     }
   }
@@ -159,7 +165,8 @@ final class SettingsMenu implements Listener {
     View(Player p, Page page) {
       owner = p.getUniqueId();
       this.page = page;
-      inventory = TextUI.inventory(this, 54, Messages.component(Messages.text("text.settings-menu.settings") + Messages.text(page.title)));
+      inventory = TextUI.inventory(this, SIZE, Messages.component(
+          Messages.text("text.settings-menu.settings") + Messages.text(page.title), NamedTextColor.DARK_GRAY));
     }
 
     @Override
@@ -168,11 +175,7 @@ final class SettingsMenu implements Listener {
     }
 
     public int[] decorativeSlots() {
-      return new int[] {
-        0, 1, 3, 5, 8,
-        9, 17, 18, 26, 27, 35, 36, 44,
-        46, 47, 48, 50, 51, 52
-      };
+      return new int[] {0, 8, SIZE - 9, SIZE - 1};
     }
 
     public int pulseSlot() {
@@ -209,27 +212,22 @@ final class SettingsMenu implements Listener {
       view = new View(p, page);
     }
 
-    for (int slot = 0; slot < view.inventory.getSize(); slot++) {
-      boolean border = slot < 9 || slot >= 36 || slot % 9 == 0 || slot % 9 == 8;
-      view.inventory.setItem(slot, item(border ? Material.GRAY_STAINED_GLASS_PANE
-          : Material.BLACK_STAINED_GLASS_PANE, " "));
-    }
-    view.inventory.setItem(0, item(Material.CYAN_STAINED_GLASS_PANE, " "));
-    view.inventory.setItem(8, item(Material.CYAN_STAINED_GLASS_PANE, " "));
+    view.inventory.clear();
+    PracticeMenu.paintFrame(view.inventory, view.decorativeSlots(), true);
     PlayerSettings prefs = plugin.settings();
     UUID id = p.getUniqueId();
     view.presetNames.clear();
 
-    view.inventory.setItem(2, item(Material.CLOCK,
+    view.inventory.setItem(Page.MATCH.slot, item(Material.CLOCK,
         Messages.text("text.settings-menu.match-settings") + (page == Page.MATCH ? Messages.text("text.settings-menu.selected-2") : ""),
         Messages.text("text.settings-menu.countdown-food-and-display-options"), Messages.text("text.settings-menu.click-to-open")));
-    view.inventory.setItem(4, item(Material.IRON_SWORD,
+    view.inventory.setItem(Page.BOT.slot, item(Material.IRON_SWORD,
         Messages.text("text.settings-menu.bot-abilities") + (page == Page.BOT ? Messages.text("text.settings-menu.selected-2") : ""),
         Messages.text("text.settings-menu.choose-which-actions-the-bot-can"), Messages.text("text.settings-menu.click-to-open")));
-    view.inventory.setItem(6, item(Material.COMPARATOR,
+    view.inventory.setItem(Page.ADVANCED.slot, item(Material.COMPARATOR,
         Messages.text("text.settings-menu.advanced-tuning") + (page == Page.ADVANCED ? Messages.text("text.settings-menu.selected-2") : ""),
         Messages.text("text.settings-menu.override-individual-difficulty-settings"), Messages.text("text.settings-menu.click-to-open")));
-    view.inventory.setItem(7, item(Material.KNOWLEDGE_BOOK,
+    view.inventory.setItem(Page.PRESETS.slot, item(Material.KNOWLEDGE_BOOK,
         plugin.messages().get("settings.preset-tab") + (page == Page.PRESETS ? Messages.text("text.settings-menu.selected-2") : ""),
         plugin.messages().get("settings.preset-tab-description")));
 
@@ -329,17 +327,17 @@ final class SettingsMenu implements Listener {
             plugin.messages().get("settings.preset-update-help"),
             plugin.messages().get("settings.preset-delete-help")));
       }
-      view.inventory.setItem(49, item(Material.WRITABLE_BOOK,
+      view.inventory.setItem(PRIMARY_SLOT, item(Material.WRITABLE_BOOK,
           plugin.messages().get("settings.preset-save-title"),
           plugin.messages().get("settings.preset-save-help"),
           plugin.messages().get("settings.preset-scope")));
     }
 
-    view.inventory.setItem(45, item(Material.ARROW, Messages.text("text.settings-menu.back-to-practice-setup"), Messages.text("text.settings-menu.your-match-selection-is-kept")));
-    view.inventory.setItem(53, item(Material.BARRIER, Messages.text("text.settings-menu.close"), Messages.text("text.settings-menu.changes-are-already-saved")));
+    view.inventory.setItem(BACK_SLOT, item(Material.ARROW, Messages.text("text.settings-menu.back-to-practice-setup"), Messages.text("text.settings-menu.your-match-selection-is-kept")));
+    view.inventory.setItem(CLOSE_SLOT, item(Material.BARRIER, Messages.text("text.settings-menu.close"), Messages.text("text.settings-menu.changes-are-already-saved")));
     if (page == Page.ADVANCED) {
       view.inventory.setItem(
-          49,
+          PRIMARY_SLOT,
           item(
               Material.BLAZE_POWDER,
               Messages.text("text.settings-menu.reset-advanced-tuning"),
@@ -384,7 +382,7 @@ final class SettingsMenu implements Listener {
     ItemStack item = new ItemStack(type);
     dev.insanmiy.practiceplugin.ItemMetadata.edit(item,
         meta -> {
-          TextUI.name(meta, Messages.component(name, NamedTextColor.AQUA)
+          TextUI.name(meta, Messages.component(name, NamedTextColor.WHITE)
               .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false));
           TextUI.lore(meta,
               Arrays.stream(lore).map(line -> Messages.component(line, NamedTextColor.GRAY)
@@ -403,7 +401,7 @@ final class SettingsMenu implements Listener {
     if (!(e.getWhoClicked() instanceof Player p)
         || !view.owner.equals(p.getUniqueId())
         || e.getRawSlot() < 0
-        || e.getRawSlot() >= 54) return;
+        || e.getRawSlot() >= view.inventory.getSize()) return;
     int slot = e.getRawSlot();
     boolean right = e.isRightClick();
     boolean shift = e.isShiftClick();
@@ -437,15 +435,13 @@ final class SettingsMenu implements Listener {
     PlayerSettings prefs = plugin.settings();
     UUID id = p.getUniqueId();
     try {
-      if (slot == 2 || slot == 4 || slot == 6) {
-        open(p, Page.values()[slot / 2 - 1]);
-        return;
+      for (Page tab : Page.values()) {
+        if (slot == tab.slot) {
+          open(p, tab);
+          return;
+        }
       }
-      if (slot == 7) {
-        openPresets(p);
-        return;
-      }
-      if (slot == 53) {
+      if (slot == CLOSE_SLOT) {
         p.closeInventory();
         return;
       }
@@ -453,13 +449,13 @@ final class SettingsMenu implements Listener {
         open(p, Page.ADVANCED);
         return;
       }
-      if (slot == 45) {
+      if (slot == BACK_SLOT) {
         p.closeInventory();
         p.performCommand("practice menu");
         return;
       }
       if (view.page == Page.PRESETS) {
-        if (slot == 49) {
+        if (slot == PRIMARY_SLOT) {
           p.closeInventory();
           plugin.messages().send(p, "settings.preset-usage");
           return;
@@ -482,7 +478,7 @@ final class SettingsMenu implements Listener {
         openPresets(p);
         return;
       }
-      if (view.page == Page.ADVANCED && slot == 49) {
+      if (view.page == Page.ADVANCED && slot == PRIMARY_SLOT) {
         prefs.resetBotSettings(id);
         p.playSound(p.getLocation(), Sound.BLOCK_ANVIL_USE, 0.4f, 1.2f);
         plugin.messages().send(p, "settings.reset-defaults");

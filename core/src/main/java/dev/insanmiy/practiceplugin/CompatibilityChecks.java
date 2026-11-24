@@ -3,12 +3,14 @@ package dev.insanmiy.practiceplugin;
 import dev.insanmiy.practiceplugin.bot.BotAdapters;
 import dev.insanmiy.practiceplugin.bot.BotPlatform;
 import dev.insanmiy.practiceplugin.model.BotOptions;
+import dev.insanmiy.practiceplugin.model.PracticeMode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
@@ -26,7 +28,7 @@ import org.bukkit.scheduler.BukkitRunnable;
 
 // Runs Only In The Disposable Server Started With -PcompatibilityTest=true.
 final class CompatibilityChecks extends BukkitRunnable implements Listener {
-  private enum Phase { CHASE, COMBAT, PAUSE, HEAL, DISCONNECT, SHUTDOWN }
+  private enum Phase { CHASE, DETOUR, COMBAT, PAUSE, HEAL, DISCONNECT, SHUTDOWN }
 
   private final PracticePlugin plugin;
   private final Path result = Path.of("compatibility-result.txt");
@@ -74,7 +76,7 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
       Bukkit.getPluginManager().registerEvents(this, plugin);
       verifyMessages(owner);
       verifyFullKitLayout(owner);
-      startSession();
+      startSession(PracticeMode.SPARRING);
       runTaskTimer(plugin, 1, 1);
     } catch (Exception | LinkageError failure) {
       finish(failure);
@@ -119,15 +121,34 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
     try {
       var configured = YamlFiles.read(file);
       configured.set("text.settings-menu.match-settings", "Custom match settings");
+      configured.set("names.sparring", "Custom sparring");
       configured.set("text.practice-commands.player", "Champion");
       configured.set("text.practice-commands.bot", "Opponent");
       YamlFiles.write(file, configured);
       plugin.messages().reload();
       Bukkit.dispatchCommand(owner, "practice settings");
       require(owner.getOpenInventory().getTitle().contains("Custom match settings"), "Configured Menu Title Was Not Applied");
-      require(owner.getOpenInventory().getTopInventory().getItem(2).getItemMeta().displayName()
-          .toString().contains("Custom match settings"), "Configured Menu Label Was Not Applied");
+      var settings = owner.getOpenInventory().getTopInventory();
+      require(settings.getItem(1).getItemMeta().displayName().toString().contains("Custom match settings"),
+          "Configured menu label was not applied");
+      require(settings.getItem(1).getItemMeta().displayName().color() == NamedTextColor.WHITE,
+          "Settings tab label was not white");
       owner.closeInventory();
+      plugin.menu().open(owner, new Selection("diamond-smp", "compatibility", PracticeMode.SPARRING, 3));
+      var practiceMenu = owner.getOpenInventory().getTopInventory();
+      require(practiceMenu.getItem(11).getItemMeta().displayName().toString().contains("Custom sparring"),
+          "Configured sparring label was not applied");
+      require(practiceMenu.getSize() == 45, "Practice home should have five rows");
+      require(practiceMenu.getItem(31).getType() == Material.LIME_CONCRETE, "Practice start button was not centered");
+      require(practiceMenu.getItem(33).getType() == Material.BARRIER, "Close button did not flank start");
+      for (int column = 0; column < 9; column++) {
+        require(practiceMenu.getItem(column).equals(practiceMenu.getItem(36 + column)),
+            "Bottom border did not match the top border");
+      }
+      require(practiceMenu.getItem(19).getItemMeta().displayName().color() == NamedTextColor.WHITE,
+          "Kit preview label was not white");
+      owner.closeInventory();
+      plugin.menu().cleanup(owner.getUniqueId());
       Bukkit.dispatchCommand(owner, "practice arena setplayer messagecheck");
       Bukkit.dispatchCommand(owner, "practice arena setbot messagecheck");
       require(plugin.getConfig().getLocation(arena + ".player") != null
@@ -166,17 +187,18 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
     }
   }
 
-  private void startSession() {
+  private void startSession(PracticeMode mode) {
     Player owner = ownerBot.player();
-    Bukkit.dispatchCommand(owner, "practice start diamond-smp compatibility endless");
+    Bukkit.dispatchCommand(owner, "practice start diamond-smp compatibility " + mode.id());
     session = plugin.sessionFor(owner);
     require(session != null && session.bot != null, "Practice command did not start a session");
+    require(session.mode == mode && session.match.winsRequired() == 0, "Expected repeat-round practice");
     Player bot = session.bot.player();
     spawned.add(bot.getUniqueId());
     require(plugin.sessionFor(bot) == session, "Bot session lookup failed");
     require(bot.isOnline() && bot.isValid(), "Bot was not registered in the world");
     initialBotLocation = bot.getLocation();
-    session.bot.configure(new BotOptions(true, false, false, false, false), false);
+    session.bot.configure(new BotOptions(true, false, false, false, false), false, session.mode);
     bot.getInventory().clear();
     bot.getInventory().setItem(0, new ItemStack(Material.WOODEN_SWORD));
     bot.getInventory().setHeldItemSlot(0);
@@ -208,7 +230,17 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
           require(chaseJumped == (chaseSpeed <= 0), "Unexpected sprint jump behavior at speed " + (chaseSpeed + 1));
           plugin.getLogger().info("Chase check passed at speed " + (chaseSpeed + 1) + " in " + phaseTicks + " ticks");
           if (chaseSpeed < 1) prepareChase(chaseSpeed + 1);
-          else next(Phase.COMBAT);
+          else {
+            detourWall(Material.STONE);
+            session.bot.reset(botSpawn);
+            next(Phase.DETOUR);
+          }
+        }
+        case DETOUR -> {
+          require(phaseTicks < 140, "Bot did not find its way around the arena wall");
+          if (bot.getLocation().distanceSquared(ownerBot.player().getLocation()) > 10.24) return;
+          detourWall(Material.AIR);
+          next(Phase.COMBAT);
         }
         case COMBAT -> {
           moved |= bot.getLocation().distanceSquared(initialBotLocation) > 0.25;
@@ -245,7 +277,7 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
           require(plugin.sessionFor(ownerBot.player()) == null, "Stop command kept the session");
           verifyRecovery();
           verifyRemovedBots();
-          startSession();
+          startSession(PracticeMode.ENDLESS);
           next(Phase.DISCONNECT);
         }
         case DISCONNECT -> {
@@ -265,7 +297,7 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
           ownerBot.player().setHealth(17);
           ownerBot.player().getInventory().clear();
           ownerBot.player().getInventory().setItem(5, new ItemStack(Material.DIAMOND, 3));
-          startSession();
+          startSession(PracticeMode.ENDLESS);
           next(Phase.SHUTDOWN);
         }
         case SHUTDOWN -> {
@@ -274,7 +306,7 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
           verifyRemovedBots();
           verifyRecovery();
           var dataFolder = plugin.getDataFolder().toPath();
-          require(YamlFiles.read(dataFolder.resolve("stats.yml")).getLong(firstOwner + ".endless.sessions") > 0,
+          require(YamlFiles.read(dataFolder.resolve("stats.yml")).getLong(firstOwner + ".sparring.sessions") > 0,
               "Shutdown did not persist queued statistics");
           require(YamlFiles.read(dataFolder.resolve("player-settings.yml")).getInt(firstOwner + ".countdown") == 1,
               "Shutdown did not persist queued settings");
@@ -310,6 +342,13 @@ final class CompatibilityChecks extends BukkitRunnable implements Listener {
     if (speedAmplifier >= 0) {
       bot.addPotionEffect(new org.bukkit.potion.PotionEffect(
           org.bukkit.potion.PotionEffectType.SPEED, 1200, speedAmplifier));
+    }
+  }
+
+  private void detourWall(Material material) {
+    World world = botSpawn.getWorld();
+    for (int z = -3; z <= 3; z++) {
+      for (int y = 81; y <= 83; y++) world.getBlockAt(3, y, z).setType(material, false);
     }
   }
 

@@ -3,6 +3,7 @@ package dev.insanmiy.practiceplugin;
 import static org.junit.jupiter.api.Assertions.*;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,37 @@ class MessagesTest {
     assertTrue(component.toString().contains("Custom label"));
     assertEquals(Messages.toComponent("<red>Custom label</red>"), component);
     assertEquals(Messages.toComponent("&aCustom label"), Messages.component("&aCustom label", NamedTextColor.GRAY));
+  }
+
+  @Test
+  void chatDefaultsToWhiteAndKeepsColoredClickableFormatting() {
+    ClickEvent rematch = ClickEvent.runCommand("/practice rematch");
+    Component original = Component.text("Practice ")
+        .append(Component.text("Rematch", NamedTextColor.GREEN).decorate(TextDecoration.BOLD)
+            .clickEvent(rematch)
+            .append(Component.text(" now", NamedTextColor.GOLD)));
+
+    var sent = new java.util.ArrayList<Component>();
+    var player = (org.bukkit.entity.Player) java.lang.reflect.Proxy.newProxyInstance(
+        getClass().getClassLoader(), new Class<?>[] {org.bukkit.entity.Player.class},
+        (proxy, method, args) -> {
+          if (method.getName().equals("sendMessage")) {
+            sent.add((Component) args[0]);
+            return null;
+          }
+          throw new UnsupportedOperationException(method.getName());
+        });
+
+    Messages.sendChat(player, original);
+    Messages.sendChatError(player, "Unknown kit");
+
+    assertEquals(NamedTextColor.WHITE, sent.get(0).color());
+    Component link = sent.get(0).children().getFirst();
+    assertEquals(NamedTextColor.GREEN, link.color());
+    assertEquals(NamedTextColor.GOLD, link.children().getFirst().color());
+    assertEquals(TextDecoration.State.TRUE, link.decoration(TextDecoration.BOLD));
+    assertEquals(rematch, link.clickEvent());
+    assertEquals(NamedTextColor.RED, sent.get(1).color());
   }
 
   @Test

@@ -863,7 +863,7 @@ final class KitEditor implements Listener {
                     player.getLocation(), Sound.UI_BUTTON_CLICK, .25f, shift ? 1.4f : 1.1f);
                 handle(player, view, slot, right, shift, source);
               } catch (IllegalArgumentException e) {
-                player.sendMessage(Messages.color(e.getMessage().contains("\u00A7") || e.getMessage().contains("&") ? e.getMessage() : "&c" + e.getMessage()));
+                Messages.sendChatError(player, e.getMessage());
               } catch (IOException e) {
                 plugin.messages().send(player, "kit.action-error");
                 plugin.getLogger().warning(e.toString());
@@ -1213,7 +1213,7 @@ final class KitEditor implements Listener {
                 }
                 plugin.messages().send(player, "kit.named", "%name%", draft.name);
               } catch (IllegalArgumentException e) {
-                player.sendMessage(Messages.color(e.getMessage().contains("\u00A7") || e.getMessage().contains("&") ? e.getMessage() : "&c" + e.getMessage()));
+                Messages.sendChatError(player, e.getMessage());
               } catch (IOException e) {
                 plugin.messages().send(player, "kit.action-error");
                 plugin.getLogger().warning(e.toString());

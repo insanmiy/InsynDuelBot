@@ -55,9 +55,13 @@ public record Arena(Location playerSpawn, Location botSpawn, double radius) {
   }
 
   public boolean contains(Location l) {
-    if (!sameWorld(l.getWorld())) return false;
-    double dx = l.getX() - centerX(), dz = l.getZ() - centerZ();
+    return contains(l.getWorld(), l.getX(), l.getY(), l.getZ());
+  }
+
+  public boolean contains(World world, double x, double y, double z) {
+    if (!sameWorld(world)) return false;
+    double dx = x - centerX(), dz = z - centerZ();
     return dx * dx + dz * dz <= radius * radius
-        && l.getY() >= (playerSpawn.getY() + botSpawn.getY()) / 2 - 5;
+        && y >= (playerSpawn.getY() + botSpawn.getY()) / 2 - 5;
   }
 }

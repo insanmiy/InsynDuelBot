@@ -137,7 +137,7 @@ public final class PracticeSession {
                 plugin.registerBot(id, this);
               });
       bots.add(created);
-      created.configure(options, kit.regeneration());
+      created.configure(options, kit.regeneration(), mode);
       aliveBots.add(created);
     }
     updatePrimaryBot();
@@ -190,7 +190,7 @@ public final class PracticeSession {
                 plugin.registerBot(id, this);
               });
       bots.add(created);
-      created.configure(options, kit.regeneration());
+      created.configure(options, kit.regeneration(), mode);
     }
     updatePrimaryBot();
   }
@@ -448,7 +448,7 @@ public final class PracticeSession {
         bar.setTitle(TextUI.legacy(
             Messages.component(
                 Messages.text("hud.outnumbered",
-                    "%mode%", mode.id(), "%alive%", String.valueOf(alive),
+                    "%mode%", mode.displayName(), "%alive%", String.valueOf(alive),
                     "%bots%", String.valueOf(totalBots), "%health%", String.valueOf(Math.round(totalHp)),
                     "%max_health%", String.valueOf(Math.round(maxHp))))));
         bar.setProgress((float) Math.clamp(totalHp / Math.max(1.0, maxHp), 0.0, 1.0));
@@ -464,7 +464,7 @@ public final class PracticeSession {
       TextUI.actionBar(owner,
           Messages.component(
               Messages.text("hud.actionbar",
-                  "%mode%", mode.id(), "%round%", String.valueOf(match.round()),
+                  "%mode%", mode.displayName(), "%round%", String.valueOf(match.round()),
                   "%wins%", String.valueOf(match.playerWins()), "%losses%", String.valueOf(match.botWins()),
                   "%opponent%", Messages.text(mode.isOutnumbered() ? "hud.bots" : "hud.bot"),
                   "%difficulty%", difficulty.prettyDisplayName(),
@@ -596,10 +596,10 @@ public final class PracticeSession {
     if (!match.win(player)) return;
     if (player) roundsWon++;
     else roundsLost++;
-    owner.sendMessage(plugin.messages().get(
+    plugin.messages().send(owner,
         player ? "combat.round-won" : "combat.round-lost",
         "%round%", String.valueOf(match.round()),
-        "%summary%", round.summary(tick - fightStart)));
+        "%summary%", round.summary(tick - fightStart));
     if (match.phase() == Match.Phase.FINISHED) {
       boolean playerWonSeries = match.playerWins() > match.botWins();
       if (playerWonSeries) seriesWon++;
@@ -623,7 +623,7 @@ public final class PracticeSession {
           plugin.messages().send(owner, "combat.match-finished", "%result%", result);
         }
         String titleKey = (duel ? "titles." : "titles.series-") + (playerWonSeries ? "victory" : "defeat");
-        String victoryTitle = Messages.text(titleKey, "%mode%", Messages.displayName(mode.id()));
+        String victoryTitle = Messages.text(titleKey, "%mode%", mode.displayName());
         owner.showTitle(Title.title(
             Messages.component(victoryTitle, playerWonSeries ? NamedTextColor.GREEN : NamedTextColor.RED),
             duel
@@ -633,7 +633,7 @@ public final class PracticeSession {
         owner.playSound(owner.getLocation(), sound, 0.8f, 1.0f);
       } else {
         result = plugin.messages().get("combat.series-finished", "%score%", score);
-        owner.sendMessage(result);
+        Messages.sendChat(owner, result);
       }
       String finalResult = result;
       plugin.getServer().getScheduler().runTaskLater(plugin, () -> plugin.stop(this, finalResult), 40L);
@@ -681,7 +681,7 @@ public final class PracticeSession {
             .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand("/practice settings"))
             .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(
                 Messages.component(Messages.text("text.practice-session.click-to-customize-bot-settings"), NamedTextColor.GRAY))));
-    cleanup.run(Messages.text("text.practice-session.could-not-send-practice-actions"), () -> owner.sendMessage(actions));
+    cleanup.run(Messages.text("text.practice-session.could-not-send-practice-actions"), () -> Messages.sendChat(owner, actions));
   }
 
   private void stripModifiers(Player player, boolean save) {

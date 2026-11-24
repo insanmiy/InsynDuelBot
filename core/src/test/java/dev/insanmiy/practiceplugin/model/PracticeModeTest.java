@@ -43,6 +43,30 @@ class PracticeModeTest {
   }
 
   @Test
+  void sparringCanBeSelectedByModeOrReferenceName() {
+    PracticeMode sparring = PracticeMode.parse("sparring");
+    assertEquals(PracticeMode.SPARRING, sparring);
+    assertEquals(sparring, PracticeMode.parse("TheoBaldTheBot"));
+    assertEquals(1, sparring.botCount());
+    assertEquals("Sparring", sparring.displayName());
+  }
+
+  @Test
+  void sparringMovesIntoRangeWhenChargedAndCreatesSpaceWhileRecovering() {
+    assertTrue(SparringMovement.forwardInput(2.75, true) > 0);
+    assertTrue(SparringMovement.forwardInput(2.75, false) < 0);
+    assertTrue(SparringMovement.forwardInput(1, true) < 0);
+  }
+
+  @Test
+  void jumpResetRequiresARecentMeleeHitWithKnockbackAndHonorsTheConfiguredChance() {
+    assertTrue(SparringMovement.jumpReset(true, .12, .75, .5));
+    assertFalse(SparringMovement.jumpReset(false, .12, 1.0, 0));
+    assertFalse(SparringMovement.jumpReset(true, .001, 1.0, 0));
+    assertFalse(SparringMovement.jumpReset(true, .12, 0, 0));
+  }
+
+  @Test
   void testCaseInsensitiveAndAliases() {
     assertEquals(PracticeMode.V2_1, PracticeMode.parse("2V1"));
     assertEquals(PracticeMode.V2_1, PracticeMode.parse("V2_1"));

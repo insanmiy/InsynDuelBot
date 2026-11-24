@@ -44,7 +44,7 @@ public final class ProgressStore {
     return String.format(
         java.util.Locale.ROOT,
         Messages.text("text.progress-store.s-d-sessions-rounds-dw-dl"),
-        mode.id(),
+        mode.displayName(),
         data.getLong(p + "sessions"),
         data.getLong(p + "rounds-won"),
         data.getLong(p + "rounds-lost"),

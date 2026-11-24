@@ -1,7 +1,6 @@
 package dev.insanmiy.practiceplugin;
 
 import java.util.*;
-import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 
@@ -18,12 +17,10 @@ final class DamageDiagnostics {
   void toggle(Player owner) {
     enabled = !enabled;
     swings.clear();
-    owner.sendMessage(TextUI.legacy(
-        Messages.component(
-            Messages.text("text.damage-diagnostics.damage-readout")
-                + (enabled ? Messages.text("text.damage-diagnostics.on") : Messages.text("text.damage-diagnostics.off"))
-                + Messages.text("text.damage-diagnostics.raw-hit-before-defenses-final-hp")
-                + Messages.text("text.damage-diagnostics.hp-1-heart"))));
+    Messages.sendChat(owner, Messages.text("text.damage-diagnostics.damage-readout")
+        + (enabled ? Messages.text("text.damage-diagnostics.on") : Messages.text("text.damage-diagnostics.off"))
+        + Messages.text("text.damage-diagnostics.raw-hit-before-defenses-final-hp")
+        + Messages.text("text.damage-diagnostics.hp-1-heart"));
   }
 
   void capture(Player attacker, Player target) {
@@ -92,6 +89,6 @@ final class DamageDiagnostics {
             isCritical,
             result);
 
-    session.owner.sendMessage(TextUI.legacy(Messages.component(message)));
+    Messages.sendChat(session.owner, message);
   }
 }

@@ -2,6 +2,7 @@ package dev.insanmiy.practiceplugin.bot;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import dev.insanmiy.practiceplugin.config.Arena;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
@@ -111,6 +112,44 @@ class TacticalPathfinderTest {
     assertNotNull(path);
     assertTrue(path.reachesGoal());
     assertTrue(path.waypoints().stream().anyMatch(point -> point.action() == TacticalPathfinder.ActionType.DROP));
+  }
+
+  @Test
+  void walkingShortcutDoesNotReplaceAJumpInstruction() {
+    Grid grid = new Grid();
+    grid.set(1, 1, 0, Material.STONE);
+    Location start = grid.at(0, 1, 0);
+    Vector east = new Vector(1, 0, 0);
+    assertTrue(TacticalMovement.clearPath(start, east, 1));
+    assertFalse(TacticalMovement.clearWalkingPath(start, east, 1));
+  }
+
+  @Test
+  void routesStayWithinTheArenaEvenWhenTheShortestDetourLeavesIt() {
+    Grid grid = new Grid();
+    for (int z = -2; z <= 2; z++) grid.wall(2, z);
+    Location start = grid.at(0, 1, 0);
+    Location goal = grid.at(4, 1, 0);
+    Arena arena = new Arena(start, goal, 2.4);
+
+    assertTrue(grid.path(0, 1, 0, 4, 1, 0).reachesGoal());
+    TacticalPathfinder.Path route = TacticalPathfinder.findPath(grid.world, start, goal, 500, arena);
+    assertNotNull(route);
+    assertFalse(route.reachesGoal());
+    assertTrue(route.waypoints().stream().allMatch(point -> arena.contains(point.toLocation(grid.world))));
+  }
+
+  @Test
+  void rejectsDeepDryDropsButCanLandInWater() {
+    Grid grid = new Grid();
+    grid.set(0, 6, 0, Material.STONE);
+    assertNull(grid.path(0, 7, 0, 1, 1, 0));
+
+    grid.set(1, 1, 0, Material.WATER);
+    TacticalPathfinder.Path route = grid.path(0, 7, 0, 1, 2, 0);
+    assertNotNull(route);
+    assertTrue(route.reachesGoal());
+    assertEquals(TacticalPathfinder.ActionType.SWIM, route.get(route.size() - 1).action());
   }
 
   @Test
